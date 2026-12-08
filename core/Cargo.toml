@@ -1,0 +1,24 @@
+[package]
+name = "synapse_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Graph, clustering, text similarity and shape layout core for the Synapse Obsidian graph view."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# No dependencies on purpose: everything is hand-rolled to keep the wasm tiny.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+[profile.bench-native]
+inherits = "release"
+opt-level = 3
