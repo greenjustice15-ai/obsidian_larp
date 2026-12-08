@@ -27,12 +27,14 @@
   const measure = (frames) => {
     let T = performance.now() + 1e6;
     const t = [];
+    const px = new Uint8Array(4);
     for (let i = 0; i < frames; i++) {
       e.camera.yaw += 0.01; // force a fresh view every frame
       T += 1000 / 60;
       const t0 = performance.now();
       e.frame(T);
       gl.finish();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); // forces a full pipeline sync
       t.push(performance.now() - t0);
     }
     t.sort((a, b) => a - b);

@@ -57,9 +57,9 @@ and `dev/gpu-bench.sh` (GPU, inside a running Obsidian).
 
 | | Result | Budget |
 |---|---|---|
-| Cold layout, 8 000 notes (base pipeline + brain) | 1.9 s | < 3 s |
-| Incremental update after a vault edit (1 500 notes, in Obsidian) | 16–28 ms | < 50 ms |
-| Frame time at 20 000 nodes / 160 000 points / 60 000 edges, 1920×1080 | median 1.3 ms, p95 1.7 ms | 16.7 ms (60 fps) |
+| Cold layout, 8 000 notes, core only, text similarity on (base pipeline + brain) | 1.9 s | < 3 s |
+| Incremental update after a vault edit (1 500 notes, in Obsidian): changed link / new note | 16 ms / 46 ms | < 50 ms |
+| Frame time at 20 000 nodes / 160 000 points / 60 000 edges, 1920×1080 (CPU + GPU, synced with `gl.finish` + 1-pixel `readPixels`) | median 4.3 ms, p95 5.4 ms | 16.7 ms (60 fps) |
 | Idle | 0 frames | 0 fps |
 | `synapse_core.wasm` | 72.9 KB gzip | ≤ 300 KB gzip |
 | `main.js` | 173.9 KB raw | ≤ 200 KB raw |
