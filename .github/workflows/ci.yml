@@ -1,0 +1,23 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo test --release --manifest-path core/Cargo.toml
+      - run: cargo clippy --release --manifest-path core/Cargo.toml -- -D warnings
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run bench -- 2000,8000

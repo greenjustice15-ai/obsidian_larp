@@ -1,0 +1,108 @@
+# Synapse
+
+A GPU-rendered point-cloud graph view for Obsidian. Your notes become a glowing cloud of
+particles shaped like a brain, a ringed sphere, a galaxy, a force graph or nested folder
+shells, and you can morph between them, replay how the vault grew, search, filter and
+customise nearly everything.
+
+- Layout core in **Rust → WebAssembly**, running in a worker so the UI never blocks.
+- Hand-written **WebGL2** renderer; draws only when something changes (0 fps when idle).
+- **No UI framework.** Plain DOM, built with `createEl`/`createDiv`.
+- Desktop only (`isDesktopOnly: true`).
+
+## Privacy
+
+**This plugin makes no network requests unless "Ollama embeddings" is selected as the
+similarity method, and then only to a localhost address.** It sends no telemetry. Note text
+never leaves your machine.
+
+- It **never modifies your notes.** The only files it writes are `data.json` (settings) and
+  `layout.json` (layout cache) in its own plugin folder. PNG export is a normal browser
+  download and is not written into the vault.
+- Files whose name contains a sensitive term are skipped entirely. The default terms are
+  `password`, `passwort`, `secret`, `geheim`, `token`, `apikey`, `api-key`, `credential` and
+  `private-key`; you can edit the list under *Settings → Data → Exclude*.
+  The match is a plain substring, so `geheim` also skips notes named "Geheimnis…". That is
+  deliberately conservative: remove the term if you don't want this.
+- Vault-derived strings are never inserted as HTML.
+
+## Features
+
+| | |
+|---|---|
+| Shapes | Brain, sphere (rings + satellites for bookmarks and top folders), galaxy, force graph, folder shells, with animated morphing |
+| Clustering | Louvain communities on links, optionally blended with TF-IDF text similarity or local Ollama embeddings |
+| Growth replay | Timeline by creation date, modified date or a frontmatter date |
+| Search | Free text plus `tag:`, `path:`, `prop:key=value`, `date:` prefixes |
+| Local graph | Neighbourhood of the active note, follows the open file |
+| Legend, hover card, context menu, page preview on hover | |
+| Presets | Built-in looks, plus your own |
+| PNG export | 1×–4× scale, optional transparent background |
+| Settings | ~200 options in sections A–K, live in the in-view drawer and in Obsidian's settings tab |
+
+### Commands
+
+- Open graph
+- Open local graph
+- Recalculate layout
+- Toggle growth replay
+- Switch shape
+- Apply preset
+- Export PNG
+
+## Performance (measured)
+
+Measured on Windows 11 with an RTX 5070 and Node 24. Reproduce with `npm run bench` (core)
+and `dev/gpu-bench.sh` (GPU, inside a running Obsidian).
+
+| | Result | Budget |
+|---|---|---|
+| Cold layout, 8 000 notes (base pipeline + brain) | 1.9 s | < 3 s |
+| Incremental update after a vault edit (1 500 notes, in Obsidian) | 16–28 ms | < 50 ms |
+| Frame time at 20 000 nodes / 160 000 points / 60 000 edges, 1920×1080 | median 1.3 ms, p95 1.7 ms | 16.7 ms (60 fps) |
+| Idle | 0 frames | 0 fps |
+| `synapse_core.wasm` | 72.9 KB gzip | ≤ 300 KB gzip |
+| `main.js` | 173.9 KB raw | ≤ 200 KB raw |
+
+Weaker GPUs were not measured. The "Auto" quality level lowers resolution and point count
+when frames take longer than 21 ms.
+
+## Building
+
+Requirements: Node 20+ and Rust (stable) with the `wasm32-unknown-unknown` target.
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm install
+npm run build     # wasm + main.js + size gate
+npm test          # cargo tests of the core
+npm run lint      # TypeScript type check
+npm run bench     # core benchmark on synthetic vaults
+npm run dev       # browser harness on http://localhost:5173/harness.html (synthetic data)
+```
+
+To install, copy `build/main.js`, `manifest.json`, `plugin/src/styles.css` and
+`build/synapse_core.wasm` into `<vault>/.obsidian/plugins/synapse-graph/`.
+`node scripts/build.mjs --deploy` does this for the development vault next to this folder.
+
+`npm run gen-vault` writes a deterministic test vault: 1 500 notes plus MOCs, and two decoy
+files with sensitive names.
+
+## Design notes and deviations
+
+- **Raw WASM ABI instead of wasm-bindgen.** The core exports a small `sy_*` C-style API and
+  the TypeScript side copies typed arrays in and out. This keeps the wasm small and the
+  build free of extra tooling.
+- **Picking and search run in TypeScript, not in the core.** Both need the current
+  (animated) screen positions and the note metadata, which live on the JS side anyway.
+  Moving them into wasm would add copies without making anything faster at these sizes.
+- **No inline base64 fallback for the wasm.** It is loaded from the plugin folder with
+  `adapter.readBinary`. Inlining would add about 245 KB to `main.js`.
+- **`main.js` budget raised from 120 KB to 200 KB**, with the owner's approval. The renderer,
+  the settings schema and the drawer UI do not fit into 120 KB minified.
+- Text similarity uses an approximate kNN (the strongest 24 query terms per note, posting
+  lists capped at 320 entries) to keep large vaults fast.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
