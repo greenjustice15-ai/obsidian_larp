@@ -1,0 +1,25 @@
+{
+  "name": "synapse-graph",
+  "version": "0.1.0",
+  "description": "A lightweight, GPU-rendered, hyper-customizable point-cloud graph view for Obsidian (Rust/WASM + WebGL2).",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "wasm": "node scripts/build-wasm.mjs",
+    "build": "node scripts/build-wasm.mjs && node scripts/build.mjs && node scripts/size-gate.mjs",
+    "build:js": "node scripts/build.mjs",
+    "deploy": "node scripts/build.mjs --deploy",
+    "dev": "node scripts/build.mjs --serve",
+    "size": "node scripts/size-gate.mjs",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "test": "cargo test --manifest-path core/Cargo.toml",
+    "bench": "node scripts/build.mjs --bench-only && node dev/out/bench-core.mjs build/synapse_core.wasm",
+    "gen-vault": "node dev/gen-vault.mjs"
+  },
+  "devDependencies": {
+    "binaryen": "^132.0.0",
+    "esbuild": "^0.28.2",
+    "obsidian": "1.16.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+build/
+core/target/
+dev/out/
+*.log
+.hotreload
+data.json
+layout.json
