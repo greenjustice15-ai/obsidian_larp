@@ -301,6 +301,18 @@ export class VaultData {
     };
   }
 
+  /** Folder of every Markdown note (duplicates kept), the basis of the shared folder colours. */
+  vaultFolders(): string[] {
+    return this.app.vault.getMarkdownFiles().map((f) => (f.parent && f.parent.path !== "/" ? f.parent.path : ""));
+  }
+
+  /** All tags used in the vault, without the leading #. */
+  vaultTags(): string[] {
+    const mc = this.app.metadataCache as unknown as { getTags?: () => Record<string, number> };
+    const tags = mc.getTags ? Object.keys(mc.getTags()) : [];
+    return [...new Set(tags.map((t) => t.replace(/^#/, "")))];
+  }
+
   /** Local Ollama embeddings. Only localhost endpoints are allowed. */
   async embed(texts: string[], s: Settings, onProgress: (d: number, t: number) => void): Promise<{ data: Float32Array; dim: number } | null> {
     const ep = String(s.ollamaEndpoint || "").replace(/\/+$/, "");

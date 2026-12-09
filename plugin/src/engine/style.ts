@@ -4,7 +4,7 @@ import type { GraphData, NodeInfo } from "./types";
 import type { BaseResult } from "./core-abi";
 import { EDGE, KIND } from "./core-abi";
 import { categorical, gradient, separate } from "./theme/palettes";
-import { cssToRgb, RGB, scaleLightness } from "./theme/color";
+import { cssToRgb, RGB, scaleLightness, rgbToHex, hexToRgb } from "./theme/color";
 
 export const BASE_SIZE = 0.012;
 const DAY = 86400000;
@@ -43,13 +43,9 @@ export function adjacency(n: number, d: GraphData): Adjacency {
   return { off, nb };
 }
 
-/**
- * "Top folder" relative to the vault's own structure: folder levels shared by (almost) every
- * note are skipped, so a vault that keeps everything under one folder still gets useful
- * groups. A level is also deepened when one folder holds most of the notes.
- */
-export function folderKeyFn(nodes: NodeInfo[]): (n: NodeInfo, extra?: number) => string {
-  const files = nodes.filter((n) => n.folder !== undefined && (n.kind === 0 || n.kind === 5));
+/** Folder levels shared by (almost) every note; they carry no information for colouring. */
+export function folderPrefix(folders: string[]): string[] {
+  const files = folders.map((f) => ({ folder: f }));
   let prefix: string[] = [];
   for (let depth = 0; depth < 6; depth++) {
     const count = new Map<string, number>();
@@ -66,6 +62,16 @@ export function folderKeyFn(nodes: NodeInfo[]): (n: NodeInfo, extra?: number) =>
     if (!best || bc < files.length * 0.9 || deeper < files.length * 0.9) break;
     prefix = [...prefix, best];
   }
+  return prefix;
+}
+
+/**
+ * "Top folder" relative to the vault's own structure: folder levels shared by (almost) every
+ * note are skipped, so a vault that keeps everything under one folder still gets useful
+ * groups.
+ */
+export function folderKeyFn(nodes: NodeInfo[]): (n: NodeInfo, extra?: number) => string {
+  const prefix = folderPrefix(nodes.filter((n) => n.kind === 0 || n.kind === 5).map((n) => n.folder ?? ""));
   const base = prefix.length;
   return (n: NodeInfo, extra = 0) => {
     if (!n.folder) return "(root)";
@@ -73,6 +79,43 @@ export function folderKeyFn(nodes: NodeInfo[]): (n: NodeInfo, extra?: number) =>
     if (seg.length <= base || prefix.some((p, i) => seg[i] !== p)) return seg.slice(0, 1 + extra).join("/");
     return seg.slice(base, base + 1 + extra).join("/");
   };
+}
+
+/**
+ * Full path of the folder that decides a note's folder colour: the first level below the
+ * shared prefix (e.g. "Notes/Astronomy" when everything lives under "Notes/"). The graph and
+ * the sidebar pills both use this, so their colours always agree.
+ */
+export function colorFolderFn(prefix: string[]): (folder: string) => string {
+  const base = prefix.length;
+  return (folder: string) => {
+    if (!folder) return "(root)";
+    const seg = folder.split("/");
+    if (seg.length <= base || prefix.some((p, i) => seg[i] !== p)) return seg[0];
+    return seg.slice(0, base + 1).join("/");
+  };
+}
+
+/** Folder colour keys of a set of folders (distinct, sorted). */
+export function folderColorKeys(folders: string[]): string[] {
+  const fn = colorFolderFn(folderPrefix(folders));
+  return [...new Set(folders.map(fn))].filter((k) => k !== "(root)").sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Stable colour per key: user override first, otherwise a palette colour by the key's place in
+ * the sorted list (golden-ratio stepping so neighbours in the alphabet don't get similar hues).
+ */
+export function keyColors(keys: string[], s: Settings, overrides: Record<string, string>): Record<string, string> {
+  const sorted = [...new Set(keys)].sort((a, b) => a.localeCompare(b));
+  const k = Math.max(1, sorted.length);
+  const pal = categorical(s.palette as string, k, s.customPalette as string[]);
+  const out: Record<string, string> = {};
+  sorted.forEach((key, i) => {
+    const slot = k > 2 ? Math.floor(((i * 0.6180339887) % 1) * k) : i;
+    out[key] = overrides[key] ?? rgbToHex(pal[slot % k]);
+  });
+  return out;
 }
 
 /** Display name for each layout cluster: dominant top folder, else top terms, else hub title. */
@@ -114,7 +157,7 @@ export function clusterNames(data: GraphData, base: BaseResult): string[] {
   });
 }
 
-export function computeGroups(s: Settings, data: GraphData, base: BaseResult, clusterNameList: string[], lightTheme: boolean): Groups {
+export function computeGroups(s: Settings, data: GraphData, base: BaseResult, clusterNameList: string[], lightTheme: boolean, vaultKeys?: { folders: string[]; tags: string[] }): Groups {
   const n = data.nodes.length;
   const id = new Int32Array(n);
   const pal = s.palette as string;
@@ -130,16 +173,28 @@ export function computeGroups(s: Settings, data: GraphData, base: BaseResult, cl
     return { id, names: [], sizes: [], colors, gradient: true, gradientLabels: [lo, hi] };
   }
   let keyOf: (nd: NodeInfo, i: number) => string;
+  // folder / tag colours come from one shared, stable assignment (also used by the sidebar)
+  let fixed: Record<string, string> | null = null;
+  let display = (k: string) => k;
   switch (s.colorBy) {
-    case "folder":
-      { const fk = folderKeyFn(data.nodes); keyOf = (nd) => fk(nd); }
+    case "folder": {
+      const allFolders = vaultKeys?.folders.length ? vaultKeys.folders : data.nodes.filter((n) => n.kind === 0 || n.kind === 5).map((n) => n.folder);
+      const fn = colorFolderFn(folderPrefix(allFolders));
+      keyOf = (nd) => fn(nd.folder);
+      fixed = keyColors(folderColorKeys(allFolders), s, s.folderColors ?? {});
+      display = (k) => k.split("/").pop() ?? k;
       break;
+    }
     case "folderDeep":
       keyOf = (nd) => nd.folder || "(root)";
       break;
-    case "tag":
+    case "tag": {
       keyOf = (nd) => nd.tags[0] ?? "(untagged)";
+      const tags = vaultKeys?.tags.length ? vaultKeys.tags : [...new Set(data.nodes.flatMap((n) => n.tags))];
+      fixed = keyColors(tags, s, s.tagColors ?? {});
+      display = (k) => (k === "(untagged)" ? k : "#" + k);
       break;
+    }
     case "property":
       keyOf = (nd) => {
         const v = nd.props[s.colorProp];
@@ -169,7 +224,7 @@ export function computeGroups(s: Settings, data: GraphData, base: BaseResult, cl
   const remap = new Int32Array(names.length);
   order.forEach((g, r) => (remap[g] = r));
   for (let i = 0; i < n; i++) id[i] = remap[id[i]];
-  const sNames = order.map((g) => names[g]);
+  const sNames = order.map((g) => display(names[g]));
   const sSizes = order.map((g) => sizes[g]);
   // group adjacency for neighbour separation
   const adjMap = new Map<number, number>();
@@ -183,6 +238,12 @@ export function computeGroups(s: Settings, data: GraphData, base: BaseResult, cl
   // also spatial neighbours: consecutive layout clusters are often adjacent on the shape
   const adj: [number, number, number][] = [];
   for (const [key, w] of adjMap) adj.push([Math.floor(key / k), key % k, w]);
+  if (fixed) {
+    const fx = fixed;
+    const grey: RGB = [0.55, 0.58, 0.64];
+    const colors = order.map((g) => dark(fx[names[g]] ? hexToRgb(fx[names[g]]) : grey));
+    return { id, names: sNames, sizes: sSizes, colors, gradient: false };
+  }
   const palette = categorical(pal, Math.max(k, 1), custom);
   const slot = separate(palette, sSizes, adj, !!s.separation);
   const colors = slot.map((c) => dark(palette[c]));
@@ -256,7 +317,7 @@ function ruleMatcher(r: ColorRule): ((n: NodeInfo) => boolean) | null {
 }
 
 /** style texture data: rgb + world size per node */
-export function computeStyle(s: Settings, data: GraphData, base: BaseResult, groups: Groups, lightTheme: boolean, doc: Document): Float32Array {
+export function computeStyle(s: Settings, data: GraphData, base: BaseResult, groups: Groups, lightTheme: boolean, doc: Document, hubMask?: Uint8Array): Float32Array {
   const n = data.nodes.length;
   const out = new Float32Array(n * 4);
   const rules = ((s.colorRules as ColorRule[]) ?? []).map((r) => ({ m: ruleMatcher(r), c: cssToRgb(r.color, doc) })).filter((r) => r.m && r.c);
@@ -287,7 +348,9 @@ export function computeStyle(s: Settings, data: GraphData, base: BaseResult, gro
   }
   const span = hi - lo > 1e-9 ? hi - lo : 1;
   const hubs = new Set<number>();
-  if (s.hubCount > 0) {
+  if (hubMask) {
+    for (let i = 0; i < n; i++) if (hubMask[i]) hubs.add(i);
+  } else if (s.hubCount > 0) {
     [...Array(n).keys()].sort((a, b) => (base.pagerank[b] ?? 0) - (base.pagerank[a] ?? 0)).slice(0, s.hubCount).forEach((i) => hubs.add(i));
   }
   for (let i = 0; i < n; i++) {

@@ -9,6 +9,7 @@ import type { Engine } from "../engine/engine";
 import type { LayoutCache, Store } from "../engine/types";
 import { SETTINGS_VERSION, defaults, migrate, validate, SCHEMA_BY_KEY, coerce } from "../engine/settings/schema";
 import { BUILTIN_PRESETS, Preset } from "../engine/settings/presets";
+import { ThemeStyler } from "./theme";
 
 export default class SynapsePlugin extends Plugin {
   store!: Store;
@@ -17,6 +18,7 @@ export default class SynapsePlugin extends Plugin {
   lastFile: string | null = null;
   private wasmBytes: ArrayBuffer | null = null;
   private cachePending: Promise<void> = Promise.resolve();
+  private theme: ThemeStyler | null = null;
 
   async onload(): Promise<void> {
     await this.loadStore();
@@ -41,9 +43,38 @@ export default class SynapsePlugin extends Plugin {
       name: "Export PNG",
       callback: () => this.withEngine((e) => void e.exportPng(this.store.settings.exportScale, this.store.settings.exportTransparent)),
     });
+    // toolbar / camera pad actions, so they can get Obsidian hotkeys
+    const acts: [string, string, (e: Engine) => void][] = [
+      ["toggle-labels", "Toggle labels", (e) => e.toolbarAction("labels")],
+      ["toggle-focus-mode", "Toggle focus mode", (e) => e.toolbarAction("focus")],
+      ["toggle-timelapse", "Toggle time-lapse", (e) => e.toolbarAction("timelapse")],
+      ["bookmark-view", "Bookmark current view", (e) => e.saveViewBookmark()],
+      ["history-back", "Go back in history", (e) => e.historyStep(-1)],
+      ["history-forward", "Go forward in history", (e) => e.historyStep(1)],
+      ["fit-graph", "Fit graph to view", (e) => e.navTap("fit")],
+      ["toggle-pan-mode", "Toggle drag-to-pan", (e) => e.navTap("panMode")],
+      ["pan-up", "Move camera up", (e) => e.navTap("panUp")],
+      ["pan-down", "Move camera down", (e) => e.navTap("panDown")],
+      ["pan-left", "Move camera left", (e) => e.navTap("panLeft")],
+      ["pan-right", "Move camera right", (e) => e.navTap("panRight")],
+      ["rotate-left", "Rotate camera left", (e) => e.navTap("rotLeft")],
+      ["rotate-right", "Rotate camera right", (e) => e.navTap("rotRight")],
+      ["zoom-in", "Zoom in", (e) => e.navTap("zoomIn")],
+      ["zoom-out", "Zoom out", (e) => e.navTap("zoomOut")],
+      ["toggle-scope", "Switch global / local", (e) => void e.setScope(e.scopeMode === "global" ? "local" : "global")],
+    ];
+    for (const [id, name, fn] of acts) this.addCommand({ id, name, callback: () => this.withEngine(fn) });
+    this.addCommand({ id: "toggle-theme", name: "Toggle Obsidian theme styling", callback: () => this.setSetting("themeOn", !this.store.settings.themeOn) });
+
+    // Obsidian-wide styling (folder pills, tags, callouts...): only presentation, removed on unload
+    this.theme = new ThemeStyler(document);
+    this.app.workspace.onLayoutReady(() => this.applyTheme());
 
     // vault changes -> debounced incremental update in every open view
-    const changed = debounce(() => this.engines.forEach((e) => e.vaultChanged()), 900, true);
+    const changed = debounce(() => {
+      this.engines.forEach((e) => e.vaultChanged());
+      this.applyTheme();
+    }, 900, true);
     this.registerEvent(this.app.metadataCache.on("resolved", changed));
     this.registerEvent(this.app.vault.on("delete", (f: TAbstractFile) => {
       this.data.forget(f.path);
@@ -57,6 +88,7 @@ export default class SynapsePlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("file-open", (f: TFile | null) => {
       if (!f) return;
       this.lastFile = f.path;
+      for (const e of this.engines) e.visit(f.path);
       for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
         const v = leaf.view as unknown as SynapseView;
         if (v.gscope.mode === "local") v.engine?.setCenter(f.path);
@@ -66,6 +98,13 @@ export default class SynapsePlugin extends Plugin {
 
   onunload(): void {
     // views are detached by Obsidian; engines dispose in onClose
+    this.theme?.remove();
+  }
+
+  private applyThemeSoon = debounce(() => this.applyTheme(), 120, true);
+
+  applyTheme(): void {
+    this.theme?.apply(this.store.settings, this.data.vaultFolders());
   }
 
   // ------------------------------------------------------------------ views
@@ -96,7 +135,8 @@ export default class SynapsePlugin extends Plugin {
     const settings = validate(migrate((raw.settings ?? {}) as Record<string, unknown>, ver), defaults());
     const presets: Preset[] = Array.isArray(raw.presets) ? (raw.presets as Preset[]).filter((p) => p && typeof p.id === "string" && p.values) : [];
     const pins = raw.pins && typeof raw.pins === "object" ? (raw.pins as Store["pins"]) : {};
-    this.store = { version: SETTINGS_VERSION, settings, presets, pins, defaultPreset: typeof raw.defaultPreset === "string" ? raw.defaultPreset : "" };
+    const bookmarks = Array.isArray(raw.bookmarks) ? (raw.bookmarks as Store["bookmarks"])!.filter((b) => b && typeof b.id === "string" && typeof b.name === "string" && (b.kind === "note" || b.kind === "view")) : [];
+    this.store = { version: SETTINGS_VERSION, settings, presets, pins, defaultPreset: typeof raw.defaultPreset === "string" ? raw.defaultPreset : "", bookmarks };
   }
 
   /** A per-view store: own settings object (so each engine can detect changes), shared presets/pins. */
@@ -116,6 +156,8 @@ export default class SynapsePlugin extends Plugin {
     this.store.presets = s.presets;
     this.store.pins = s.pins;
     this.store.defaultPreset = s.defaultPreset;
+    this.store.bookmarks = s.bookmarks;
+    if (changed.length) this.applyThemeSoon();
     for (const e of this.engines) {
       if (e === from) continue;
       for (const [k, v] of changed) e.set(k, v);
@@ -131,6 +173,7 @@ export default class SynapsePlugin extends Plugin {
     if (v === undefined) return;
     this.store.settings[key] = v;
     for (const e of this.engines) e.set(key, v);
+    this.applyThemeSoon();
     this.saveStore();
   }
 

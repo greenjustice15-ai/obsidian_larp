@@ -1,7 +1,7 @@
 // View chrome: toolbar, hint bar, legend, hover card, histogram/timeline, labels,
 // satellites, stats overlay, loading + empty/error states.
 import { el, clear, fmtNum, svgEl } from "./dom";
-import { SHAPE_OPTS, Settings } from "../settings/schema";
+import type { Settings } from "../settings/schema";
 import type { NodeInfo } from "../types";
 import type { Groups } from "../style";
 import { fmtDate } from "../style";
@@ -9,82 +9,281 @@ import { rgbToHex } from "../theme/color";
 
 type SetIcon = (e: HTMLElement, name: string) => void;
 
-export interface ToolbarHandlers {
-  shape(id: string): void;
-  search(q: string, submit: boolean): void;
-  grow(): void;
-  legend(): void;
-  settings(): void;
-  view(v: string): void;
-  dim(): void;
-  png(): void;
+export interface FlyItem {
+  i: number;
+  title: string;
+  sub: string;
+  color: string;
 }
 
+export interface ToolbarHandlers {
+  /** highlight search (prefixes like tag: work as before) */
+  search(q: string, submit: boolean): void;
+  /** fuzzy suggestions for the fly-to field */
+  suggest(q: string): FlyItem[];
+  flyTo(i: number): void;
+  scope(mode: "global" | "local"): void;
+  button(id: string, anchor: HTMLElement): void;
+}
+
+const TB_ICONS: Record<string, [string, string]> = {
+  labels: ["type", "Labels"],
+  focus: ["crosshair", "Focus mode"],
+  heat: ["flame", "Activity heat"],
+  timelapse: ["calendar-clock", "Time-lapse"],
+  bookmarks: ["bookmark", "Bookmarks"],
+  history: ["history", "History"],
+  shape: ["brain", "Shape"],
+  legend: ["list", "Legend"],
+  png: ["image-down", "Export PNG"],
+  dim: ["box", "2D / 3D"],
+  settings: ["sliders-horizontal", "Settings"],
+};
+
+/** Top bar: fly-to search, Global | Local switch and a configurable row of icon buttons. */
 export class Toolbar {
   readonly root: HTMLElement;
-  private shapeBtns = new Map<string, HTMLButtonElement>();
   readonly search: HTMLInputElement;
-  private count: HTMLElement;
-  private growBtn: HTMLButtonElement;
-  private dimBtn: HTMLButtonElement;
+  private fly: HTMLElement;
+  private list: HTMLElement;
+  private items: FlyItem[] = [];
+  private active = -1;
+  private scopeSeg: HTMLElement;
+  private scopeBtns = new Map<string, HTMLButtonElement>();
+  private btnRow: HTMLElement;
+  private btns = new Map<string, HTMLButtonElement>();
+  private pressed = new Map<string, boolean>();
 
-  constructor(parent: HTMLElement, h: ToolbarHandlers, setIcon: SetIcon) {
+  constructor(parent: HTMLElement, private h: ToolbarHandlers, private setIcon: SetIcon) {
     this.root = el("div", { cls: "sy-toolbar" }, parent);
-    const left = el("div", { cls: "sy-tb-left" }, this.root);
-    el("div", { cls: "sy-wordmark", text: "SYNAPSE" }, left);
-    this.count = el("div", { cls: "sy-tb-count" }, left);
-    const mid = el("div", { cls: "sy-seg sy-shape-seg sy-glass", attr: { role: "radiogroup", "aria-label": "Shape" } }, this.root);
-    for (const [id, label] of SHAPE_OPTS) {
-      const b = el("button", { cls: "sy-seg-btn", text: label.replace(" graph", "").replace("Folder shells", "Shells"), attr: { role: "radio", "aria-label": label } }, mid);
-      b.onclick = () => h.shape(id);
-      this.shapeBtns.set(id, b);
-    }
-    const right = el("div", { cls: "sy-tb-right" }, this.root);
-    const sw = el("div", { cls: "sy-search sy-glass" }, right);
-    const si = el("span", { cls: "sy-search-icon", attr: { "aria-hidden": "true" } }, sw);
-    setIcon(si, "search");
-    this.search = el("input", { cls: "sy-search-input", attr: { type: "search", placeholder: "Search  ·  tag: path: prop: date:", "aria-label": "Search notes", spellcheck: "false" } }, sw);
-    this.search.oninput = () => h.search(this.search.value, false);
+    this.fly = el("div", { cls: "sy-fly" }, this.root);
+    this.search = el("input", { cls: "sy-fly-input", attr: { type: "search", placeholder: "Fly to note…", "aria-label": "Fly to note", spellcheck: "false", autocomplete: "off", role: "combobox", "aria-expanded": "false" } }, this.fly);
+    this.list = el("div", { cls: "sy-fly-list", attr: { role: "listbox" } }, this.fly);
+    this.search.oninput = () => {
+      h.search(this.search.value, false);
+      this.showSuggestions();
+    };
+    this.search.onfocus = () => this.showSuggestions();
+    this.search.onblur = () => window.setTimeout(() => this.hideSuggestions(), 150);
     this.search.onkeydown = (e) => {
-      if (e.key === "Enter") h.search(this.search.value, true);
-      if (e.key === "Escape") {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (this.items.length) this.setActive((this.active + (e.key === "ArrowDown" ? 1 : -1) + this.items.length) % this.items.length);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const it = this.items[Math.max(0, this.active)];
+        if (it) this.choose(it);
+        else h.search(this.search.value, true);
+      } else if (e.key === "Escape") {
         this.search.value = "";
         h.search("", false);
+        this.hideSuggestions();
         this.search.blur();
       }
       e.stopPropagation();
     };
-    const btn = (icon: string, label: string, fn: () => void) => {
-      const b = el("button", { cls: "sy-icon-btn sy-glass", attr: { "aria-label": label, title: label } }, right);
-      setIcon(b, icon);
-      b.onclick = fn;
-      return b;
-    };
-    this.growBtn = btn("play", "Growth replay (G)", h.grow);
-    btn("list", "Legend (L)", h.legend);
-    const views = el("div", { cls: "sy-seg sy-glass sy-views", attr: { "aria-label": "Camera views" } }, right);
-    for (const [v, l, t] of [["front", "F", "Front view"], ["side", "S", "Side view"], ["top", "T", "Top view"], ["reset", "R", "Reset camera"]]) {
-      const b = el("button", { cls: "sy-seg-btn sy-seg-mini", text: l, attr: { "aria-label": t, title: t } }, views);
-      b.onclick = () => h.view(v);
+    this.scopeSeg = el("div", { cls: "sy-scope", attr: { role: "radiogroup", "aria-label": "Graph scope" } }, this.root);
+    for (const [m, l] of [["global", "Global"], ["local", "Local"]] as const) {
+      const b = el("button", { cls: "sy-scope-btn", text: l, attr: { role: "radio", "aria-checked": "false" } }, this.scopeSeg);
+      b.onclick = () => h.scope(m);
+      this.scopeBtns.set(m, b);
     }
-    this.dimBtn = el("button", { cls: "sy-icon-btn sy-glass sy-dim-btn", text: "3D", attr: { "aria-label": "Toggle 2D / 3D", title: "Toggle 2D / 3D" } }, right);
-    this.dimBtn.onclick = h.dim;
-    btn("image-down", "Export PNG", h.png);
-    btn("sliders-horizontal", "Settings (,)", h.settings);
+    this.btnRow = el("div", { cls: "sy-tb-btns" }, this.root);
   }
 
-  setShape(id: string): void {
-    for (const [k, b] of this.shapeBtns) b.setAttribute("aria-checked", String(k === id));
+  /** (Re)build the icon buttons in the configured order. */
+  layout(order: { id: string; on: boolean }[], showFly: boolean, showScope: boolean): void {
+    this.fly.style.display = showFly ? "" : "none";
+    this.scopeSeg.style.display = showScope ? "" : "none";
+    clear(this.btnRow);
+    this.btns.clear();
+    for (const it of order) {
+      if (!it.on || !TB_ICONS[it.id]) continue;
+      const [icon, label] = TB_ICONS[it.id];
+      const b = el("button", { cls: "sy-tbtn", attr: { "aria-label": label, title: label, "data-id": it.id } }, this.btnRow);
+      if (it.id === "dim") b.textContent = "3D";
+      else this.setIcon(b, icon);
+      b.onclick = () => this.h.button(it.id, b);
+      this.btns.set(it.id, b);
+      if (this.pressed.has(it.id)) b.setAttribute("aria-pressed", String(this.pressed.get(it.id)));
+    }
   }
-  setCounts(notes: number, links: number): void {
-    this.count.textContent = `${fmtNum(notes)} notes · ${fmtNum(links)} links`;
+
+  setPressed(id: string, on: boolean): void {
+    this.pressed.set(id, on);
+    this.btns.get(id)?.setAttribute("aria-pressed", String(on));
   }
-  setGrowing(playing: boolean, setIcon: SetIcon): void {
-    clear(this.growBtn);
-    setIcon(this.growBtn, playing ? "pause" : "play");
+  setScope(mode: string): void {
+    for (const [m, b] of this.scopeBtns) b.setAttribute("aria-checked", String(m === mode));
   }
   setDim(d: string): void {
-    this.dimBtn.textContent = d === "2d" ? "2D" : "3D";
+    const b = this.btns.get("dim");
+    if (b) b.textContent = d === "2d" ? "2D" : "3D";
+  }
+  button(id: string): HTMLButtonElement | undefined {
+    return this.btns.get(id);
+  }
+
+  private showSuggestions(): void {
+    const q = this.search.value.trim();
+    this.items = q && !/^[a-z]+:/i.test(q) ? this.h.suggest(q) : [];
+    clear(this.list);
+    this.items.forEach((it, k) => {
+      const row = el("div", { cls: "sy-fly-item", attr: { role: "option" } }, this.list);
+      const dot = el("span", { cls: "sy-dot" }, row);
+      dot.style.background = it.color;
+      el("span", { cls: "sy-fly-title", text: it.title }, row);
+      if (it.sub) el("span", { cls: "sy-fly-sub", text: it.sub }, row);
+      row.onmousedown = (e) => {
+        e.preventDefault();
+        this.choose(it);
+      };
+      row.onmouseenter = () => this.setActive(k);
+    });
+    this.active = this.items.length ? 0 : -1;
+    this.setActive(this.active);
+    this.list.classList.toggle("is-on", this.items.length > 0);
+    this.search.setAttribute("aria-expanded", String(this.items.length > 0));
+  }
+  private setActive(k: number): void {
+    this.active = k;
+    [...this.list.children].forEach((c, i) => c.classList.toggle("is-active", i === k));
+  }
+  private hideSuggestions(): void {
+    this.list.classList.remove("is-on");
+    this.search.setAttribute("aria-expanded", "false");
+  }
+  private choose(it: FlyItem): void {
+    this.hideSuggestions();
+    this.search.blur();
+    this.h.flyTo(it.i);
+  }
+}
+
+/** Small menu anchored below a toolbar button; closes on outside click or Escape. */
+export class Popover {
+  readonly root: HTMLElement;
+  private owner = "";
+  private off: (() => void) | null = null;
+  constructor(private parent: HTMLElement) {
+    this.root = el("div", { cls: "sy-pop", attr: { role: "menu" } }, parent);
+  }
+  get openId(): string {
+    return this.root.classList.contains("is-on") ? this.owner : "";
+  }
+  /** Toggle the popover for `id`; `build` fills it. */
+  toggle(id: string, anchor: HTMLElement, build: (root: HTMLElement) => void): void {
+    if (this.openId === id) return this.close();
+    this.owner = id;
+    this.refresh(build);
+    const pr = this.parent.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
+    this.root.classList.add("is-on");
+    const w = this.root.offsetWidth || 240;
+    const left = Math.max(8, Math.min(ar.right - pr.left - w, pr.width - w - 8));
+    this.root.style.left = left + "px";
+    this.root.style.top = ar.bottom - pr.top + 6 + "px";
+    const doc = this.parent.ownerDocument;
+    const onDown = (e: Event) => {
+      if (!this.root.contains(e.target as Node) && !anchor.contains(e.target as Node)) this.close();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && this.close();
+    doc.addEventListener("pointerdown", onDown, true);
+    doc.addEventListener("keydown", onKey, true);
+    this.off?.();
+    this.off = () => {
+      doc.removeEventListener("pointerdown", onDown, true);
+      doc.removeEventListener("keydown", onKey, true);
+    };
+  }
+  refresh(build: (root: HTMLElement) => void): void {
+    clear(this.root);
+    build(this.root);
+  }
+  close(): void {
+    this.root.classList.remove("is-on");
+    this.off?.();
+    this.off = null;
+  }
+}
+
+/** Helpers to fill a popover. */
+export function popTitle(root: HTMLElement, text: string): void {
+  el("div", { cls: "sy-pop-title", text }, root);
+}
+export function popItem(root: HTMLElement, text: string, opts: { sub?: string; checked?: boolean; color?: string; onClick: () => void; onDelete?: () => void; disabled?: boolean; setIcon?: SetIcon }): HTMLElement {
+  const row = el("div", { cls: "sy-pop-row" }, root);
+  const b = el("button", { cls: "sy-pop-item", attr: { role: "menuitem" } }, row);
+  if (opts.checked !== undefined) b.setAttribute("aria-checked", String(opts.checked));
+  if (opts.color) {
+    const d = el("span", { cls: "sy-dot" }, b);
+    d.style.background = opts.color;
+  }
+  el("span", { cls: "sy-pop-text", text }, b);
+  if (opts.sub) el("span", { cls: "sy-pop-sub", text: opts.sub }, b);
+  b.disabled = !!opts.disabled;
+  b.onclick = opts.onClick;
+  if (opts.onDelete && opts.setIcon) {
+    const x = el("button", { cls: "sy-pop-del", attr: { "aria-label": "Remove " + text } }, row);
+    opts.setIcon(x, "x");
+    x.onclick = opts.onDelete;
+  }
+  return row;
+}
+
+/** 3 × 4 camera pad. Hold a button to keep moving. */
+export interface DpadHandlers {
+  hold(action: string, on: boolean): void;
+  tap(action: string): void;
+}
+export class Dpad {
+  readonly root: HTMLElement;
+  private btns = new Map<string, HTMLButtonElement>();
+  constructor(parent: HTMLElement, h: DpadHandlers, setIcon: SetIcon) {
+    this.root = el("div", { cls: "sy-dpad", attr: { role: "toolbar", "aria-label": "Camera" } }, parent);
+    const cells: ([string, string, string, boolean] | null)[] = [
+      null, ["panUp", "chevron-up", "Move up", true], null,
+      ["panLeft", "chevron-left", "Move left", true], ["fit", "scan", "Fit all", false], ["panRight", "chevron-right", "Move right", true],
+      ["rotLeft", "rotate-ccw", "Rotate left", true], ["panDown", "chevron-down", "Move down", true], ["rotRight", "rotate-cw", "Rotate right", true],
+      ["zoomOut", "minus", "Zoom out", true], ["panMode", "move", "Drag pans instead of rotating", false], ["zoomIn", "plus", "Zoom in", true],
+    ];
+    for (const c of cells) {
+      if (!c) {
+        el("span", { cls: "sy-dpad-gap" }, this.root);
+        continue;
+      }
+      const [action, icon, label, holdable] = c;
+      const b = el("button", { cls: "sy-tbtn", attr: { "aria-label": label, title: label } }, this.root);
+      setIcon(b, icon);
+      this.btns.set(action, b);
+      if (!holdable) {
+        b.onclick = () => h.tap(action);
+        continue;
+      }
+      const up = () => h.hold(action, false);
+      b.onpointerdown = (e) => {
+        e.preventDefault();
+        b.setPointerCapture(e.pointerId);
+        h.hold(action, true);
+      };
+      b.onpointerup = up;
+      b.onpointercancel = up;
+      b.onlostpointercapture = up;
+      // keyboard users: Enter / Space give one step
+      b.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          h.hold(action, true);
+          window.setTimeout(() => h.hold(action, false), 160);
+        }
+      };
+    }
+  }
+  setPressed(action: string, on: boolean): void {
+    this.btns.get(action)?.setAttribute("aria-pressed", String(on));
+  }
+  place(pos: string, visible: boolean): void {
+    this.root.dataset.pos = pos;
+    this.root.style.display = visible ? "" : "none";
   }
 }
 
@@ -228,6 +427,7 @@ export interface TimelineHandlers {
   reverse(): void;
   speed(x: number): void;
   scrub(t: number): void;
+  record(): void;
 }
 
 /** Notes-per-month histogram with growth controls, playhead and period brush. */
@@ -240,6 +440,7 @@ export class Timeline {
   private playBtn: HTMLButtonElement;
   private revBtn: HTMLButtonElement;
   private speedBtn: HTMLButtonElement;
+  private recBtn: HTMLButtonElement;
   private months: number[] = [];
   private start = 0;
   private dates: number[] = [];
@@ -261,6 +462,9 @@ export class Timeline {
       this.speedBtn.textContent = `${this.speeds[this.speedIdx]}×`;
       h.speed(this.speeds[this.speedIdx]);
     };
+    this.recBtn = el("button", { cls: "sy-icon-btn", attr: { "aria-label": "Record the time-lapse as a video (WebM)", title: "Record video", "aria-pressed": "false" } }, ctr);
+    setIcon(this.recBtn, "video");
+    this.recBtn.onclick = () => h.record();
     const track = el("div", { cls: "sy-tl-track" }, this.root);
     this.bars = el("div", { cls: "sy-tl-bars" }, track);
     this.brush = el("div", { cls: "sy-tl-brush" }, track);
@@ -343,6 +547,11 @@ export class Timeline {
     this.label.textContent = `${from || "…"} → ${to || "…"}  ·  double-click to clear`;
   }
 
+  setRecording(on: boolean): void {
+    this.recBtn.setAttribute("aria-pressed", String(on));
+    this.root.classList.toggle("is-recording", on);
+  }
+
   setPlayhead(t: number, visible: boolean, playing: boolean, reversed: boolean): void {
     this.head.style.left = `${t * 100}%`;
     this.head.classList.toggle("is-on", visible);
@@ -361,6 +570,16 @@ export interface LabelItem {
   prio: number;
   kind: "cluster" | "hub";
   color?: string;
+  /** text starts at x (label right of its point) instead of being centred */
+  left?: boolean;
+}
+
+export interface PlacedLabel {
+  text: string;
+  x: number;
+  y: number;
+  left: boolean;
+  kind: string;
 }
 
 /** DOM label layer with greedy collision avoidance. */
@@ -377,9 +596,10 @@ export class Labels {
     this.root.style.setProperty("--sy-label-color", s.labelColor);
     this.root.classList.toggle("has-outline", !!s.labelOutline);
   }
-  update(items: LabelItem[], collide: boolean): void {
+  update(items: LabelItem[], collide: boolean): PlacedLabel[] {
     items.sort((a, b) => b.prio - a.prio);
     const placed: [number, number, number, number][] = [];
+    const shown: PlacedLabel[] = [];
     const used = new Set<string>();
     for (const it of items) {
       let e = this.pool.get(it.key);
@@ -395,7 +615,8 @@ export class Labels {
       }
       const w = (it.text.length + (it.sub?.length ?? 0) + 1) * (it.kind === "cluster" ? 6.6 : 6) + 6;
       const h = 14;
-      const box: [number, number, number, number] = [it.x - w / 2, it.y - h / 2, it.x + w / 2, it.y + h / 2];
+      const x0 = it.left ? it.x : it.x - w / 2;
+      const box: [number, number, number, number] = [x0, it.y - h / 2, x0 + w, it.y + h / 2];
       if (collide && placed.some((p) => !(box[2] < p[0] || box[0] > p[2] || box[3] < p[1] || box[1] > p[3]))) {
         e.style.opacity = "0";
         used.add(it.key);
@@ -403,7 +624,9 @@ export class Labels {
       }
       placed.push(box);
       e.style.opacity = "";
-      e.style.transform = `translate(${it.x.toFixed(1)}px, ${it.y.toFixed(1)}px) translate(-50%, -50%)`;
+      e.style.transform = `translate(${it.x.toFixed(1)}px, ${it.y.toFixed(1)}px) translate(${it.left ? "0" : "-50%"}, -50%)`;
+      e.classList.toggle("is-left", !!it.left);
+      shown.push({ text: it.text, x: it.x, y: it.y, left: !!it.left, kind: it.kind });
       if (it.color) e.style.setProperty("--sy-dot", it.color);
       used.add(it.key);
     }
@@ -413,6 +636,7 @@ export class Labels {
         this.pool.delete(k);
       }
     }
+    return shown;
   }
   clearAll(): void {
     clear(this.root);

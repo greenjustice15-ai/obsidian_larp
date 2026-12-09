@@ -11,8 +11,9 @@
 //   layout  - rerun clustering/similarity + shape in the worker
 //   data    - re-read the vault (filters), then layout
 //   ui      - DOM chrome only (theme, legend, labels, hover card)
+//   theme   - Obsidian-wide styling (handled by the plugin, not the view)
 
-export type Apply = "render" | "style" | "state" | "edges" | "decor" | "shape" | "layout" | "data" | "ui";
+export type Apply = "render" | "style" | "state" | "edges" | "decor" | "shape" | "layout" | "data" | "ui" | "theme";
 
 export type SectionId =
   | "shape"
@@ -24,6 +25,8 @@ export type SectionId =
   | "filters"
   | "time"
   | "interaction"
+  | "controls"
+  | "theme"
   | "performance"
   | "data";
 
@@ -37,6 +40,8 @@ export const SECTIONS: { id: SectionId; label: string; help: string }[] = [
   { id: "filters", label: "Filters & scope", help: "Which files become points." },
   { id: "time", label: "Time", help: "Growth replay, activity heat and ageing." },
   { id: "interaction", label: "Interaction", help: "What clicks, drags and keys do." },
+  { id: "controls", label: "Toolbar & controls", help: "Which buttons show, their order, the camera pad and navigation speeds." },
+  { id: "theme", label: "Obsidian theme", help: "Optional styling for the rest of Obsidian: folder pills, tags, callouts, checkboxes. Uses the same colours as the graph." },
   { id: "performance", label: "Performance", help: "Quality, limits and diagnostics." },
   { id: "data", label: "Data & privacy", help: "Cache, local embeddings and import/export." },
 ];
@@ -101,6 +106,19 @@ export interface ShortcutsDef extends Base {
   type: "shortcuts";
   default: Record<string, string>;
 }
+/** Free key -> colour map (folders, tags). Keys come from the vault; values are #rrggbb. */
+export interface ColorMapDef extends Base {
+  type: "colormap";
+  /** where the keys come from (offered in the editor) */
+  source: "folders" | "tags";
+  default: Record<string, string>;
+}
+/** Ordered list of switchable items (toolbar buttons). */
+export interface OrderDef extends Base {
+  type: "order";
+  options: [string, string][];
+  default: { id: string; on: boolean }[];
+}
 
 export type SettingDef =
   | SliderDef
@@ -112,7 +130,9 @@ export type SettingDef =
   | ChecklistDef
   | RulesDef
   | PaletteDef
-  | ShortcutsDef;
+  | ShortcutsDef
+  | ColorMapDef
+  | OrderDef;
 
 export interface ColorRule {
   type: "folder" | "tag" | "property" | "regex" | "glob";
@@ -147,6 +167,7 @@ export const SHAPE_OPTS: [string, string][] = [
   ["galaxy", "Galaxy"],
   ["force", "Force graph"],
   ["shells", "Folder shells"],
+  ["cloud", "Cloud"],
 ];
 
 export const PALETTE_OPTS: [string, string][] = [
@@ -171,6 +192,27 @@ export const THEME_OPTS: [string, string][] = [
   ["custom", "Custom"],
 ];
 
+export const ACCENTS: Record<string, string> = { purple: "#a78bfa", blue: "#60a5fa", green: "#4ade80", orange: "#fb923c", pink: "#f472b6" };
+
+/** The accent colour shared by the graph UI and the Obsidian theme. */
+export function accentOf(s: Settings): string {
+  return s.accentPreset === "custom" ? s.accentCustom : ACCENTS[s.accentPreset] ?? ACCENTS.purple;
+}
+
+export const TOOLBAR_BUTTONS: [string, string][] = [
+  ["labels", "Labels on / off"],
+  ["focus", "Focus mode"],
+  ["heat", "Activity heat"],
+  ["timelapse", "Time-lapse"],
+  ["bookmarks", "Bookmarks"],
+  ["history", "History"],
+  ["shape", "Shape menu"],
+  ["legend", "Legend"],
+  ["png", "Export PNG"],
+  ["dim", "2D / 3D"],
+  ["settings", "Settings panel"],
+];
+
 export const ACTIONS: [string, string][] = [
   ["nextShape", "Morph to next shape"],
   ["grow", "Play / pause growth replay"],
@@ -185,6 +227,22 @@ export const ACTIONS: [string, string][] = [
   ["shape3", "Shape: galaxy"],
   ["shape4", "Shape: force graph"],
   ["shape5", "Shape: folder shells"],
+  ["shape6", "Shape: cloud"],
+  ["labels", "Toggle labels"],
+  ["focusMode", "Toggle focus mode"],
+  ["bookmark", "Bookmark current view"],
+  ["back", "History: back"],
+  ["forward", "History: forward"],
+  ["panUp", "Camera: move up"],
+  ["panDown", "Camera: move down"],
+  ["panLeft", "Camera: move left"],
+  ["panRight", "Camera: move right"],
+  ["rotLeft", "Camera: rotate left"],
+  ["rotRight", "Camera: rotate right"],
+  ["zoomIn", "Camera: zoom in"],
+  ["zoomOut", "Camera: zoom out"],
+  ["fit", "Camera: fit all"],
+  ["panMode", "Camera: drag pans / orbits"],
   ["toggle2d", "Toggle 2D / 3D"],
   ["clear", "Clear selection & search"],
 ];
@@ -201,7 +259,7 @@ export const HOVER_FIELDS: [string, string][] = [
   ["path", "Full path"],
 ];
 
-const S = "shape", Pt = "points", E = "edges", C = "color", Cam = "camera", L = "labels", F = "filters", T = "time", I = "interaction", Pf = "performance", D = "data";
+const S = "shape", Pt = "points", E = "edges", C = "color", Cam = "camera", L = "labels", F = "filters", T = "time", I = "interaction", Pf = "performance", D = "data", K = "controls", Th = "theme";
 
 export const SCHEMA: SettingDef[] = [
   // ===================== A. Shape & layout =====================
@@ -258,6 +316,8 @@ export const SCHEMA: SettingDef[] = [
   slider(S, "iterations", "Iterations", "More = more settled, slower.", 300, 50, 1000, 10, "shape", { group: "Force graph", fmt: "int" }),
   slider(S, "dustSpread", "Particle cloud radius", "How far a note's particles scatter around it.", 0.035, 0, 0.15, 0.001, "shape", { group: "Force graph" }),
   slider(S, "shellSpacing", "Shell spacing", "Distance between folder shells.", 1, 0.5, 2, 0.05, "shape", { group: "Folder shells", fmt: "x" }),
+  slider(S, "cloudCore", "Cloud density", "0 = notes fill the ball evenly, 100 % = dense core with a sparse rim.", 0.35, 0, 1, 0.01, "shape", { group: "Cloud", fmt: "pct" }),
+  slider(S, "cloudSpacing", "Cloud spacing", "Keeps notes apart inside the cloud (higher = airier).", 1, 0.3, 3, 0.05, "shape", { group: "Cloud", fmt: "x" }),
 
   // ===================== B. Points =====================
   select(Pt, "sizeBy", "Size by", "What makes a point bigger.", "pagerank", [["constant", "Constant"], ["degree", "Number of links"], ["pagerank", "Importance (PageRank)"], ["words", "Word count"], ["recency", "Recently edited"], ["property", "Frontmatter number"]], "style", { group: "Size" }),
@@ -269,11 +329,14 @@ export const SCHEMA: SettingDef[] = [
   slider(Pt, "maxPx", "Maximum pixel size", "Points never get bigger than this on screen.", 28, 4, 80, 1, "render", { group: "Size", fmt: "px" }),
   slider(Pt, "hubCount", "Hub emphasis (top N)", "The N most important notes get an extra boost.", 12, 0, 100, 1, "style", { group: "Size", fmt: "int" }),
   slider(Pt, "hubBoost", "Hub boost", "Extra size of hubs.", 1.6, 1, 4, 0.05, "style", { group: "Size", fmt: "x" }),
+  select(Pt, "hubMode", "Hubs are", "How hubs are chosen.", "top", [["top", "The N most important notes"], ["threshold", "Notes with more connections than the threshold"]], "style", { group: "Size" }),
+  slider(Pt, "hubThreshold", "Hub threshold", "A note with more connections than this becomes a hub: bigger, glowing and labelled.", 3, 1, 30, 1, "style", { group: "Size", fmt: "int", showIf: is("hubMode", "threshold") }),
 
   select(Pt, "sprite", "Sprite", "Shape of each point.", "soft", [["soft", "Soft"], ["hard", "Hard disc"], ["ring", "Ring"], ["diamond", "Diamond"], ["cross", "Cross"]], "render", { group: "Look" }),
   slider(Pt, "coreBright", "Core brightness", "Brightness of the point centre.", 1, 0.2, 3, 0.05, "render", { group: "Look", fmt: "x" }),
   slider(Pt, "glowRadius", "Glow radius", "Size of the soft halo around each point.", 1.6, 0, 5, 0.05, "render", { group: "Look", fmt: "x" }),
   slider(Pt, "glowIntensity", "Glow intensity", "Strength of the halo.", 0.7, 0, 2, 0.01, "render", { group: "Look", fmt: "x" }),
+  select(Pt, "glowMode", "Glow on", "Which points get the halo.", "all", [["all", "All points"], ["hubs", "Hubs only"]], "state", { group: "Look" }),
   slider(Pt, "twinkle", "Twinkle", "Gentle flicker. Keeps the view animating (uses GPU while visible).", 0, 0, 1, 0.01, "render", { group: "Look", fmt: "pct" }),
   slider(Pt, "depthFade", "Depth fade", "Far points get dimmer.", 0.55, 0, 1, 0.01, "render", { group: "Look", fmt: "pct" }),
   slider(Pt, "depthSize", "Depth shrink", "Far points get smaller (in addition to perspective).", 0.2, 0, 1, 0.01, "render", { group: "Look", fmt: "pct" }),
@@ -332,12 +395,17 @@ export const SCHEMA: SettingDef[] = [
   color(C, "customText", "Text", "Custom theme text colour.", "#e7e9ee", "ui", { group: "Theme", showIf: is("uiTheme", "custom") }),
   toggle(C, "autoAdapt", "Adapt to light backgrounds", "On light themes points use normal blending and darker colours.", true, "ui", { group: "Theme" }),
 
+  select(C, "accentPreset", "Accent colour", "Shared by the graph controls and the Obsidian theme.", "purple", [["purple", "Purple"], ["blue", "Blue"], ["green", "Green"], ["orange", "Orange"], ["pink", "Pink"], ["custom", "Custom…"]], "theme", { group: "Accent" }),
+  color(C, "accentCustom", "Custom accent", "Any colour.", "#a78bfa", "theme", { group: "Accent", showIf: is("accentPreset", "custom") }),
+
   select(C, "palette", "Data palette", "The single source of colour for every group.", "spectrum", PALETTE_OPTS, "style", { group: "Palette" }),
   { type: "palette", section: C, key: "customPalette", label: "Custom palette", help: "Colour stops of the custom palette (drag to reorder).", default: ["#ff7a59", "#ffd166", "#4cd4a6", "#4aa8ff", "#a78bfa", "#f472b6"], apply: "style", group: "Palette", showIf: is("palette", "custom") },
   select(C, "colorBy", "Colour by", "What decides a point's colour.", "group", [["group", "Layout group"], ["folder", "Top folder"], ["folderDeep", "Full folder path"], ["tag", "First tag"], ["property", "Frontmatter property"], ["date", "Date (gradient)"], ["degree", "Links (gradient)"]], "style", { group: "Palette" }),
   text(C, "colorProp", "Colour property", "Frontmatter key used for colouring.", "status", "style", { group: "Palette", showIf: is("colorBy", "property") }),
   toggle(C, "separation", "Neighbour separation", "Adjacent groups never get similar colours.", true, "style", { group: "Palette" }),
   slider(C, "dustVariation", "Particle variation", "Brightness variation of particles within a group.", 0.18, 0, 0.6, 0.01, "render", { group: "Palette", fmt: "pct" }),
+  { type: "colormap", section: C, key: "folderColors", source: "folders", label: "Folder colours", help: "Fixed colour per folder, used by the graph (colour by folder) and the sidebar pills. Folders without an entry get a palette colour.", default: {}, apply: "style", group: "Folders & tags" },
+  { type: "colormap", section: C, key: "tagColors", source: "tags", label: "Tag colours", help: "Fixed colour per tag, used by the graph (colour by tag) and tag pills.", default: {}, apply: "style", group: "Folders & tags" },
   toggle(C, "fmColor", "Frontmatter colour", "A note's own colour property wins over everything.", true, "style", { group: "Rules" }),
   text(C, "fmColorKey", "Colour key", "Frontmatter key holding a CSS colour.", "color", "style", { group: "Rules", showIf: is("fmColor", true) }),
   { type: "rules", section: C, key: "colorRules", label: "Colour rules", help: "First matching rule wins. Folder, tag, property (key=value), regex or glob on the path.", default: [], apply: "style", group: "Rules", preset: false },
@@ -350,6 +418,8 @@ export const SCHEMA: SettingDef[] = [
 
   select(C, "background", "Background", "Behind the cloud.", "gradient", [["gradient", "Haze gradient"], ["solid", "Solid"], ["transparent", "Transparent (Obsidian background)"]], "ui", { group: "Background" }),
   toggle(C, "stars", "Starfield", "Faint stars far behind the cloud.", true, "render", { group: "Background" }),
+  slider(C, "starDensity", "Star density", "How many stars.", 1, 0.1, 3, 0.05, "decor", { group: "Background", fmt: "x", showIf: is("stars", true) }),
+  slider(C, "starBright", "Star brightness", "How bright the stars are.", 0.55, 0.05, 1.5, 0.01, "render", { group: "Background", fmt: "pct", showIf: is("stars", true) }),
   toggle(C, "grain", "Film grain", "Subtle noise texture.", false, "ui", { group: "Background" }),
   slider(C, "vignette", "Vignette", "Darkened corners.", 0.45, 0, 1, 0.01, "ui", { group: "Background", fmt: "pct" }),
   slider(C, "brightness", "Brightness", "Global brightness of points and edges.", 1, 0.3, 2.5, 0.01, "render", { group: "Global", fmt: "x" }),
@@ -366,6 +436,7 @@ export const SCHEMA: SettingDef[] = [
   slider(Cam, "inertia", "Inertia", "How long the view keeps spinning after you let go.", 0.9, 0, 0.98, 0.01, "render", { group: "Camera" }),
   slider(Cam, "parallax", "Mouse parallax", "View tilts slightly with the mouse.", 0.15, 0, 1, 0.01, "render", { group: "Camera", fmt: "pct" }),
   slider(Cam, "focusDuration", "Focus duration", "Camera flight time when focusing a note.", 0.9, 0.1, 3, 0.05, "render", { group: "Camera", fmt: "s" }),
+  select(Cam, "camEase", "Flight easing", "How camera flights accelerate and stop.", "smooth", [["smooth", "Smooth (ease out)"], ["inout", "Ease in-out"], ["linear", "Linear"]], "render", { group: "Camera" }),
   toggle(Cam, "autoRotate", "Auto-rotate", "Slowly rotate after a moment of inactivity (keeps animating).", false, "render", { group: "Rotation" }),
   slider(Cam, "rotateSpeed", "Rotation speed", "Degrees per second.", 6, 0.5, 60, 0.5, "render", { group: "Rotation", fmt: "deg", showIf: is("autoRotate", true) }),
   select(Cam, "rotateAxis", "Rotation axis", "Spin around the vertical or horizontal axis.", "vertical", [["vertical", "Vertical"], ["horizontal", "Horizontal"]], "render", { group: "Rotation", showIf: is("autoRotate", true) }),
@@ -378,6 +449,10 @@ export const SCHEMA: SettingDef[] = [
   // ===================== F. Labels & hover =====================
   toggle(L, "labelsOn", "Labels", "Show text labels on the canvas.", true, "ui", { group: "Labels" }),
   toggle(L, "clusterLabels", "Group labels", "Name + count of each group at its centre.", true, "ui", { group: "Labels", showIf: is("labelsOn", true) }),
+  select(L, "labelMode", "Show labels for", "Never = only the hovered note. Hubs = important notes. By zoom = more labels the closer you get. Always = every note that has room.", "hubs", [["never", "Never (hover only)"], ["hubs", "Hubs"], ["zoom", "By zoom"], ["always", "Always"]], "ui", { group: "Labels", showIf: is("labelsOn", true) }),
+  select(L, "labelPlace", "Label position", "Where the text sits next to its point.", "above", [["above", "Above the point"], ["right", "Right of the point"]], "ui", { group: "Labels", showIf: is("labelsOn", true) }),
+  slider(L, "labelOpacity", "Label opacity", "Opacity of note labels.", 1, 0.1, 1, 0.01, "ui", { group: "Labels", fmt: "pct", showIf: is("labelsOn", true) }),
+  slider(L, "labelMax", "Label limit", "Upper bound of note labels on screen (keeps big vaults fast).", 120, 10, 600, 10, "ui", { group: "Labels", fmt: "int", showIf: is("labelsOn", true) }),
   slider(L, "hubLabels", "Hub labels", "How many of the most important notes are named.", 8, 0, 80, 1, "ui", { group: "Labels", fmt: "int", showIf: is("labelsOn", true) }),
   slider(L, "labelZoom", "Hub labels within", "Hub labels only appear when the camera is closer than this.", 5, 1, 20, 0.5, "ui", { group: "Labels", showIf: is("labelsOn", true) }),
   select(L, "labelFont", "Font", "Typeface of canvas labels.", "mono", [["ui", "Interface (Obsidian)"], ["mono", "Monospace"], ["serif", "Serif"], ["custom", "Custom…"]], "ui", { group: "Labels", showIf: is("labelsOn", true) }),
@@ -426,7 +501,7 @@ export const SCHEMA: SettingDef[] = [
   toggle(T, "histogram", "Timeline histogram", "Notes per month at the bottom. Click or drag to filter the period.", true, "ui", { group: "Timeline" }),
 
   // ===================== I. Interaction =====================
-  select(I, "clickAction", "Click", "Single click on a note.", "open", [["open", "Open note"], ["select", "Select"], ["focus", "Fly to note"]], "ui", { group: "Mouse", preset: false }),
+  select(I, "clickAction", "Click", "Single click on a note.", "open", [["flyOpen", "Fly to note and open it"], ["open", "Open note"], ["select", "Select"], ["focus", "Fly to note"]], "ui", { group: "Mouse", preset: false }),
   select(I, "dblClickAction", "Double-click", "Double click on a note.", "focus", [["focus", "Fly to note"], ["open", "Open note"], ["none", "Nothing"]], "ui", { group: "Mouse", preset: false }),
   select(I, "ctrlClickAction", "Ctrl / Cmd + click", "Modifier click on a note.", "tab", [["tab", "Open in new tab"], ["split", "Open to the right"], ["window", "Open in new window"], ["none", "Nothing"]], "ui", { group: "Mouse", preset: false }),
   select(I, "altClickAction", "Alt + click", "Alt click on a note.", "split", [["split", "Open to the right"], ["tab", "Open in new tab"], ["none", "Nothing"]], "ui", { group: "Mouse", preset: false }),
@@ -439,11 +514,39 @@ export const SCHEMA: SettingDef[] = [
     key: "shortcuts",
     label: "Keyboard shortcuts",
     help: "Keys while the graph is focused. Click a field and press a key.",
-    default: { nextShape: " ", grow: "g", search: "/", cleanView: "h", settings: ",", legend: "l", resetCamera: "r", focusSelected: "f", shape1: "1", shape2: "2", shape3: "3", shape4: "4", shape5: "5", toggle2d: "t", clear: "Escape" },
+    default: { nextShape: " ", grow: "g", search: "/", cleanView: "h", settings: ",", legend: "l", resetCamera: "r", focusSelected: "f", shape1: "1", shape2: "2", shape3: "3", shape4: "4", shape5: "5", shape6: "6", toggle2d: "t", clear: "Escape", labels: "n", focusMode: "c", bookmark: "b", back: "[", forward: "]", panUp: "ArrowUp", panDown: "ArrowDown", panLeft: "ArrowLeft", panRight: "ArrowRight", rotLeft: "q", rotRight: "e", zoomIn: "+", zoomOut: "-", fit: "0", panMode: "m" },
     apply: "ui",
     group: "Keyboard",
     preset: false,
   },
+
+  // ===================== Toolbar & controls =====================
+  { type: "order", section: K, key: "toolbarButtons", label: "Toolbar buttons", help: "Switch buttons on or off and move them with the arrows.", options: TOOLBAR_BUTTONS, default: ["labels", "focus", "heat", "timelapse", "bookmarks", "history", "shape", "legend", "png", "dim", "settings"].map((id) => ({ id, on: !["legend", "png", "dim"].includes(id) })), apply: "ui", group: "Toolbar", preset: false },
+  toggle(K, "flySearch", "Fly-to search", "Search field that suggests notes and flies to the chosen one.", true, "ui", { group: "Toolbar", preset: false }),
+  toggle(K, "scopeSwitch", "Global / Local switch", "Segmented switch in the toolbar.", true, "ui", { group: "Toolbar", preset: false }),
+  toggle(K, "hintBar", "Hint bar", "Mouse and key hints with counts at the bottom.", false, "ui", { group: "Toolbar", preset: false }),
+  toggle(K, "focusMode", "Focus mode", "Dim everything except the neighbourhood of the hovered or selected note.", false, "state", { group: "Modes", preset: false }),
+  slider(K, "focusDepth", "Focus depth", "How many link steps stay visible in focus mode.", 1, 1, 3, 1, "state", { group: "Modes", fmt: "int", preset: false }),
+  slider(K, "historyMax", "History length", "How many visited notes are remembered.", 30, 5, 100, 1, "ui", { group: "Modes", fmt: "int", preset: false }),
+  toggle(K, "dpadOn", "Camera pad", "Buttons to move, rotate and zoom the camera. Hold a button to keep moving.", true, "ui", { group: "Camera pad", preset: false }),
+  select(K, "dpadPos", "Pad position", "Corner of the camera pad.", "br", [["br", "Bottom right"], ["bl", "Bottom left"], ["tr", "Top right"], ["tl", "Top left"]], "ui", { group: "Camera pad", preset: false, showIf: is("dpadOn", true) }),
+  slider(K, "panSpeed", "Pan speed", "Speed of moving the camera (pad, keys and drag).", 1, 0.2, 3, 0.05, "render", { group: "Speeds", fmt: "x", preset: false }),
+  slider(K, "orbitSpeed", "Rotation speed", "Speed of rotating the camera (pad, keys and drag).", 1, 0.2, 3, 0.05, "render", { group: "Speeds", fmt: "x", preset: false }),
+  slider(K, "zoomSpeed", "Zoom speed", "Speed of zooming (pad, keys and wheel).", 1, 0.2, 3, 0.05, "render", { group: "Speeds", fmt: "x", preset: false }),
+  slider(K, "navEase", "Smoothing", "How softly held movements start and stop.", 0.5, 0, 0.95, 0.01, "render", { group: "Speeds", fmt: "pct", preset: false }),
+  toggle(K, "invertX", "Invert horizontal", "Reverse left / right when orbiting.", false, "render", { group: "Speeds", preset: false }),
+  toggle(K, "invertY", "Invert vertical", "Reverse up / down when orbiting.", false, "render", { group: "Speeds", preset: false }),
+  toggle(K, "invertZoom", "Invert zoom", "Reverse the scroll-wheel direction.", false, "render", { group: "Speeds", preset: false }),
+
+  // ===================== Obsidian theme =====================
+  toggle(Th, "themeOn", "Style Obsidian", "Master switch for everything in this section. Only changes how things look; notes are never modified.", false, "theme", { group: "General", preset: false }),
+  toggle(Th, "themeAccent", "Use the accent colour", "Links, buttons and selections in Obsidian use the Synapse accent.", true, "theme", { group: "General", preset: false, showIf: is("themeOn", true) }),
+  toggle(Th, "themeFolders", "Folder pills", "Folders in the file explorer become coloured pills (same colours as the graph).", true, "theme", { group: "Elements", preset: false, showIf: is("themeOn", true) }),
+  toggle(Th, "themeTags", "Tag pills", "Tags in properties and #hashtags in the text become pills.", true, "theme", { group: "Elements", preset: false, showIf: is("themeOn", true) }),
+  toggle(Th, "themeHeadings", "Accent headings", "Headings in the accent colour, large bold title.", true, "theme", { group: "Elements", preset: false, showIf: is("themeOn", true) }),
+  toggle(Th, "themeCheckboxes", "Task states", "Checkbox styles for - [x] - [/] - [!] - [>] - [?] - [l].", true, "theme", { group: "Elements", preset: false, showIf: is("themeOn", true) }),
+  toggle(Th, "themeCallouts", "Callouts", "Rounded callouts with icon and tinted background.", true, "theme", { group: "Callouts", preset: false, showIf: is("themeOn", true) }),
+  list(Th, "calloutTypes", "Extra callout types", "One per line: name | Lucide icon | colour (#hex or accent). Use them in notes as > [!name].", ["hub | brain-circuit | accent", "insight | sparkles | #e0b44c"], "theme", { group: "Callouts", preset: false, showIf: is("themeOn", true) }),
 
   // ===================== J. Performance =====================
   select(Pf, "quality", "Quality", "Auto lowers quality when frames get slow.", "auto", [["auto", "Auto"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["ultra", "Ultra"], ["custom", "Custom"]], "layout", { group: "Quality", preset: false }),
@@ -508,6 +611,19 @@ export function coerce(def: SettingDef, v: unknown): unknown {
               enabled: r.enabled !== false,
             }))
         : undefined;
+    case "colormap":
+      if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k, c]) => k.length <= 300 && typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c)).slice(0, 500));
+    case "order": {
+      if (!Array.isArray(v)) return undefined;
+      const ids = def.options.map((o) => o[0]);
+      const seen = new Set<string>();
+      const out: { id: string; on: boolean }[] = [];
+      for (const x of v) if (x && ids.includes(x.id) && !seen.has(x.id)) { seen.add(x.id); out.push({ id: x.id, on: x.on !== false }); }
+      // new buttons from later versions are appended (off)
+      for (const id of ids) if (!seen.has(id)) out.push({ id, on: false });
+      return out;
+    }
     case "shortcuts":
       if (!v || typeof v !== "object") return undefined;
       return { ...(def.default as object), ...Object.fromEntries(Object.entries(v as object).filter(([, k]) => typeof k === "string")) };

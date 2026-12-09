@@ -49,6 +49,26 @@ export interface Store {
   /** shape -> path -> position */
   pins: Record<string, Record<string, [number, number, number]>>;
   defaultPreset: string;
+  /** Saved notes and camera positions (toolbar bookmark menu). */
+  bookmarks?: Bookmark[];
+}
+
+export interface CameraPose {
+  yaw: number;
+  pitch: number;
+  dist: number;
+  target: [number, number, number];
+}
+
+export interface Bookmark {
+  id: string;
+  name: string;
+  kind: "note" | "view";
+  /** note path (kind note) */
+  path?: string;
+  /** camera pose + shape (kind view) */
+  cam?: CameraPose;
+  shape?: string;
 }
 
 export interface LayoutCache {
@@ -86,6 +106,14 @@ export interface Host {
   setIcon(el: HTMLElement, name: string): void;
   notice(msg: string): void;
   savePng(blob: Blob, name: string): Promise<void>;
+  /** Folder of every note in the vault (duplicates kept) - the shared basis of folder colours. */
+  vaultFolders?(): string[];
+  /** All tags of the vault without #. */
+  vaultTags?(): string[];
+  /** Path of the note open in the editor (centre of the local graph). */
+  activeNote?(): string | null;
+  /** The view switched between global and local. */
+  scopeChanged?(mode: "global" | "local"): void;
   /** Ask for embeddings (Ollama). Returns null when unavailable. */
   embed?(texts: string[], s: Settings, onProgress: (done: number, total: number) => void): Promise<{ data: Float32Array; dim: number } | null>;
 }

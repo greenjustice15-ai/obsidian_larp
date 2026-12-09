@@ -6,7 +6,7 @@ import { Renderer, FrameUniforms } from "./gl/renderer";
 import { Camera, V3 } from "./camera";
 import { WorkerClient } from "./worker-client";
 import { SHAPES, KIND, EDGE, CLASS, BaseResult, ShapeResult, PackedInput } from "./core-abi";
-import { SCHEMA_BY_KEY, Settings, coerce, defaults, sectionDefaults, SectionId, validate, SETTINGS_VERSION, migrate } from "./settings/schema";
+import { SCHEMA_BY_KEY, SHAPE_OPTS, accentOf, Settings, coerce, defaults, sectionDefaults, SectionId, validate, SETTINGS_VERSION, migrate } from "./settings/schema";
 import { BUILTIN_PRESETS, Preset, applyPreset, snapshot, exportPreset, importPreset } from "./settings/presets";
 import type { GraphData, Host, LayoutCache, NodeInfo, Scope, Store, OpenHow } from "./types";
 import {
@@ -19,7 +19,9 @@ import { resolveTheme, Theme } from "./theme/themes";
 import { hexToRgb, rgbToHex } from "./theme/color";
 import { el, svgEl, clear } from "./ui/dom";
 import { Drawer } from "./ui/drawer";
-import { Toolbar, HintBar, Legend, HoverCard, Timeline, Labels, Satellites, Satellite, Loading, messageState, LabelItem } from "./ui/chrome";
+import { Toolbar, HintBar, Legend, HoverCard, Timeline, Labels, Satellites, Satellite, Loading, messageState, LabelItem, Popover, popTitle, popItem, Dpad, FlyItem } from "./ui/chrome";
+import { keyColors, folderColorKeys } from "./style";
+import type { Bookmark, CameraPose } from "./types";
 
 const QUALITY: Record<string, { dpr: number; points: number; edges: number }> = {
   low: { dpr: 1, points: 30000, edges: 8000 },
@@ -43,6 +45,7 @@ const SHAPE_VIEWS: Record<string, { yaw: number; pitch: number }> = {
   galaxy: { yaw: 0.35, pitch: 0.95 },
   force: VIEWS.front,
   shells: VIEWS.threeq,
+  cloud: { yaw: 0.35, pitch: 0.18 },
 };
 const LAYOUT_APPLY = new Set(["layout", "shape"]);
 
@@ -156,6 +159,25 @@ export class Engine {
   private lassoPath!: SVGPolylineElement;
   private message: HTMLElement | null = null;
   private cleanup: (() => void)[] = [];
+  private pop!: Popover;
+  private dpad!: Dpad;
+
+  // navigation (camera pad / keys): held actions and their smoothed velocities
+  private held = new Map<string, number>();
+  private nav = [0, 0, 0, 0]; // pan x, pan y, rotate, zoom
+  private panDrag = false;
+  // time-lapse
+  private timelapseOpen = false;
+  private recorder: MediaRecorder | null = null;
+  private recCanvas: HTMLCanvasElement | null = null;
+  private recChunks: Blob[] = [];
+  private lastLabels: { text: string; x: number; y: number; left: boolean; kind: string }[] = [];
+  // visited notes (paths), back / forward
+  private history: string[] = [];
+  private histIdx = -1;
+  /** 1 = hub (size boost, glow in "hubs only" mode, labels in "hubs" mode) */
+  private hubMask = new Uint8Array(0);
+  private focusActive = false;
 
   constructor(container: HTMLElement, private host: Host, private store: Store, private scope: Scope) {
     this.win = host.win;
@@ -175,15 +197,14 @@ export class Engine {
     const ui = el("div", { cls: "sy-ui" }, this.root);
     const setIcon = host.setIcon.bind(host);
     this.toolbar = new Toolbar(ui, {
-      shape: (id) => this.setShape(id),
       search: (q, submit) => this.runSearch(q, submit),
-      grow: () => this.toggleGrowth(),
-      legend: () => this.set("legendOn", !this.s.legendOn),
-      settings: () => this.drawer.toggle(),
-      view: (v) => this.setView(v),
-      dim: () => this.set("dimension", this.s.dimension === "2d" ? "3d" : "2d"),
-      png: () => void this.exportPng(this.s.exportScale, this.s.exportTransparent),
+      suggest: (q) => this.suggest(q),
+      flyTo: (i) => this.flyToNode(i),
+      scope: (m) => void this.setScope(m),
+      button: (id, anchor) => this.toolbarAction(id, anchor),
     }, setIcon);
+    this.pop = new Popover(ui);
+    this.dpad = new Dpad(ui, { hold: (a, on) => this.hold(a, on), tap: (a) => this.navTap(a) }, setIcon);
     this.legend = new Legend(ui);
     this.card = new HoverCard(ui);
     this.timeline = new Timeline(ui, {
@@ -202,6 +223,7 @@ export class Engine {
         this.growT = t;
         this.requestRender();
       },
+      record: () => this.toggleRecording(),
     }, setIcon);
     this.hint = new HintBar(ui);
     this.statsEl = el("div", { cls: "sy-stats" }, ui);
@@ -245,6 +267,8 @@ export class Engine {
         this.toast("Layout cache cleared.");
       },
       setIcon,
+      keys: (src) => this.colorKeys(src),
+      autoColors: (src) => keyColors(this.colorKeys(src), this.s, {}),
     });
     this.loading = new Loading(this.root);
     try {
@@ -271,8 +295,8 @@ export class Engine {
     this.curShape = this.shapeSetting();
     this.applyCameraSettings(true);
     this.hint.setHints(this.s.shortcuts);
+    this.layoutToolbar();
     this.toolbar.setDim(this.s.dimension);
-    this.toolbar.setShape(this.curShape);
   }
 
   // ===================================================================== lifecycle
@@ -736,8 +760,9 @@ export class Engine {
   private recolor(animate: boolean): void {
     if (!this.data || !this.base || !this.renderer) return;
     const old = this.style;
-    this.groups = computeGroups(this.s, this.data, this.base, this.names, this.theme.light && this.s.autoAdapt);
-    this.style = computeStyle(this.s, this.data, this.base, this.groups, this.theme.light && this.s.autoAdapt, this.doc);
+    this.groups = computeGroups(this.s, this.data, this.base, this.names, this.theme.light && this.s.autoAdapt, { folders: this.host.vaultFolders?.() ?? [], tags: this.host.vaultTags?.() ?? [] });
+    this.computeHubs();
+    this.style = computeStyle(this.s, this.data, this.base, this.groups, this.theme.light && this.s.autoAdapt, this.doc, this.hubMask);
     if (animate && old.length === this.style.length && !this.reducedMotion) {
       this.renderer.uploadStyle(this.style, this.blendedStyle(old));
       this.styleMix = 0;
@@ -789,7 +814,29 @@ export class Engine {
     const n = this.n;
     const st = this.state;
     const g = this.groups;
-    const focusActive = !!this.search || this.isolate >= 0 || !!this.lasso || !!this.satFocus;
+    // focus mode: only the neighbourhood (up to focusDepth steps) of the hovered / selected note
+    const fc = this.s.focusMode ? (this.hover >= 0 ? this.hover : this.selected) : -1;
+    let near: Uint8Array | null = null;
+    if (fc >= 0 && this.adj) {
+      near = new Uint8Array(n);
+      near[fc] = 1;
+      let frontier = [fc];
+      for (let d = 0; d < this.s.focusDepth && frontier.length; d++) {
+        const next: number[] = [];
+        for (const c of frontier)
+          for (let q: number = this.adj.off[c]; q < this.adj.off[c + 1]; q++) {
+            const j: number = this.adj.nb[q];
+            if (!near[j]) {
+              near[j] = 1;
+              next.push(j);
+            }
+          }
+        frontier = next;
+      }
+    }
+    this.focusActive = !!near;
+    const focusActive = !!this.search || this.isolate >= 0 || !!this.lasso || !!this.satFocus || !!near;
+    const glowAll = this.s.glowMode !== "hubs";
     for (let i = 0; i < n; i++) {
       let f = 0;
       if (this.timeState[i * 4 + 3]) f |= FLAG.HIDDEN;
@@ -800,12 +847,14 @@ export class Engine {
         if (this.isolate >= 0 && (g.gradient || g.id[i] !== this.isolate)) m = false;
         if (this.lasso && !this.lasso.has(i)) m = false;
         if (this.satFocus && !this.satFocus.has(i)) m = false;
+        if (near && !near[i]) m = false;
         if (m) f |= FLAG.MATCH;
       }
       if (i === this.selected) f |= FLAG.SELECTED;
       st[i * 4] = f;
       st[i * 4 + 1] = this.timeState[i * 4 + 1];
       st[i * 4 + 2] = this.timeState[i * 4 + 2];
+      st[i * 4 + 3] = glowAll || this.hubMask[i] || i === this.selected || i === this.hover ? 255 : 0;
     }
     const mark = (c: number) => {
       if (c < 0 || !this.adj) return;
@@ -825,7 +874,7 @@ export class Engine {
     else this.s.shape = id;
     this.saveSoon();
     this.drawer.sync();
-    this.toolbar.setShape(id);
+    if (this.pop.openId === "shape") this.pop.close();
     if (!this.data || !this.base) {
       this.curShape = id;
       return;
@@ -913,7 +962,6 @@ export class Engine {
 
   private updateTimeline(): void {
     this.timeline.setPlayhead(this.growT, this.growing || this.growT < 1, this.growing, this.growDir < 0);
-    this.toolbar.setGrowing(this.growing, this.host.setIcon.bind(this.host));
   }
 
   // ===================================================================== camera
@@ -975,8 +1023,9 @@ export class Engine {
     this.requestRender();
   }
 
-  focusNode(i: number): void {
+  focusNode(i: number, remember = true): void {
     if (i < 0 || i >= this.n) return;
+    if (remember) this.visit(this.data!.nodes[i].id);
     const p: V3 = [this.posB[i * 4], this.posB[i * 4 + 1], this.posB[i * 4 + 2]];
     this.camera.flyTo({ target: p, dist: Math.max(this.s.zoomMin, 1.3) }, this.reducedMotion ? 0 : this.s.focusDuration);
     this.selected = i;
@@ -1079,7 +1128,7 @@ export class Engine {
 
   private buildStars(): void {
     if (!this.renderer) return;
-    const N = 1400;
+    const N = Math.round(1400 * (this.s.starDensity ?? 1));
     const v = new Float32Array(N * 4);
     for (let i = 0; i < N; i++) {
       const u = hashSeed(i * 3 + 1) * 2 - 1, t = hashSeed(i * 3 + 2) * Math.PI * 2;
@@ -1120,6 +1169,7 @@ export class Engine {
     this.win.clearTimeout(this.applyTimer);
     if (heavy) this.applyTimer = this.win.setTimeout(() => this.applyPending(), 300);
     else this.applyPending();
+    this.syncToolbar();
   }
 
   private applyPending(): void {
@@ -1242,7 +1292,7 @@ export class Engine {
     st.setProperty("--sy-border", t.border);
     st.setProperty("--sy-text", t.text);
     st.setProperty("--sy-muted", t.muted);
-    st.setProperty("--sy-accent", t.accent);
+    st.setProperty("--sy-accent", accentOf(this.s));
     st.setProperty("--sy-vignette", String(this.s.vignette));
     this.root.dataset.bg = this.s.background;
     this.root.classList.toggle("is-light", t.light);
@@ -1254,14 +1304,17 @@ export class Engine {
   private updateChrome(): void {
     const s = this.s;
     this.root.classList.toggle("is-clean", this.cleanView);
-    this.timeline.root.style.display = s.histogram ? "" : "none";
+    this.timeline.root.style.display = s.histogram || this.timelapseOpen ? "" : "none";
+    this.hint.root.style.display = s.hintBar ? "" : "none";
+    this.dpad.place(s.dpadPos, s.dpadOn);
+    this.root.dataset.dpad = s.dpadOn ? s.dpadPos : "";
+    this.root.style.setProperty("--sy-label-opacity", String(s.labelOpacity));
     this.statsEl.style.display = s.stats ? "" : "none";
     if (!s.labelsOn) this.labels.clearAll();
     if (!s.hoverCard) this.card.hide();
     this.renderLegend();
     this.hint.setStats(this.n, this.linkCount, this.D);
-    this.toolbar.setCounts(this.n, this.linkCount);
-    this.toolbar.setShape(this.curShape);
+    this.layoutToolbar();
     this.updateTimeline();
     this.labels.style(s);
   }
@@ -1345,6 +1398,11 @@ export class Engine {
     this.on(c, "dblclick", (e) => this.onDbl(e));
     this.on(c, "contextmenu", (e) => this.onContext(e));
     this.on(this.root, "keydown", (e) => this.onKey(e));
+    this.on(this.root, "keyup", (e) => {
+      const map = this.s.shortcuts as Record<string, string>;
+      for (const a of NAV_HOLD) if (map[a] && (map[a] === e.key || map[a].toLowerCase() === e.key.toLowerCase())) this.hold(a, false);
+    });
+    this.on(this.root, "blur", () => this.held.clear());
     const ro = new (this.win as unknown as typeof globalThis).ResizeObserver(() => {
       // until the user touches the camera, keep the whole cloud framed when the pane resizes
       if (!this.lastInput && this.n) this.fitCamera(false);
@@ -1413,6 +1471,10 @@ export class Engine {
     let mode: "orbit" | "pan" | "pin" | "lasso" = "orbit";
     let node = -1;
     if (e.button === 2 || e.button === 1) mode = "pan";
+    else if (this.panDrag && !(this.s.lassoMod !== "off" && this.modHeld(e, this.s.lassoMod))) {
+      node = this.pick(x, y);
+      mode = node >= 0 && this.s.dragPin ? "pin" : "pan";
+    }
     else if (this.s.lassoMod !== "off" && this.modHeld(e, this.s.lassoMod)) mode = "lasso";
     else {
       node = this.pick(x, y);
@@ -1453,10 +1515,10 @@ export class Engine {
     const h = Math.max(1, this.canvas.clientHeight);
     switch (d.mode) {
       case "orbit":
-        this.camera.orbit(dx * 0.006, dy * 0.006);
+        this.camera.orbit(dx * 0.006 * this.s.orbitSpeed * (this.s.invertX ? -1 : 1), dy * 0.006 * this.s.orbitSpeed * (this.s.invertY ? -1 : 1));
         break;
       case "pan":
-        this.camera.pan(dx / h, dy / h);
+        this.camera.pan((dx / h) * this.s.panSpeed, (dy / h) * this.s.panSpeed);
         break;
       case "pin":
         this.dragNode(d.node, dx, dy, d);
@@ -1514,7 +1576,10 @@ export class Engine {
     const nd = this.data!.nodes[node];
     const act = (a: string, how: OpenHow) => {
       if (a === "none") return;
-      if (a === "open" || a === "tab" || a === "split" || a === "window") this.openNode(nd, a === "open" ? how : (a as OpenHow));
+      if (a === "flyOpen") {
+        this.flyToNode(node);
+        this.openNode(nd, how);
+      } else if (a === "open" || a === "tab" || a === "split" || a === "window") this.openNode(nd, a === "open" ? how : (a as OpenHow));
       else if (a === "select") {
         this.selected = this.selected === node ? -1 : node;
         this.rebuildState();
@@ -1568,7 +1633,7 @@ export class Engine {
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
     this.noteInput();
-    const k = Math.exp((e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * 0.0012);
+    const k = Math.exp((e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * 0.0012 * this.s.zoomSpeed * (this.s.invertZoom ? -1 : 1));
     this.camera.zoom(k, this.s.zoomMin, this.s.zoomMax);
     this.requestRender();
   }
@@ -1582,7 +1647,23 @@ export class Engine {
     if (!action) return;
     e.preventDefault();
     this.noteInput();
+    if (NAV_HOLD.has(action)) {
+      if (!e.repeat) this.hold(action, true);
+      return;
+    }
     switch (action) {
+      case "labels":
+      case "focusMode":
+        return this.toolbarAction(action === "labels" ? "labels" : "focus");
+      case "bookmark":
+        return this.saveViewBookmark();
+      case "back":
+        return this.historyStep(-1);
+      case "forward":
+        return this.historyStep(1);
+      case "fit":
+      case "panMode":
+        return this.navTap(action);
       case "nextShape":
         return this.morphNext();
       case "grow":
@@ -1710,6 +1791,9 @@ export class Engine {
       this.growing ||
       !!this.tween ||
       this.camera.animating ||
+      this.held.size > 0 ||
+      this.nav.some((v) => Math.abs(v) > 1e-3) ||
+      !!this.recorder ||
       // ambient motion stops while Obsidian is in the background; transitions always finish
       (!(s.pauseUnfocused && !this.focused) && this.ambient())
     );
@@ -1768,6 +1852,8 @@ export class Engine {
       }
       this.updateTimeline();
     }
+    this.camera.ease = s.camEase;
+    this.stepNav(rawDt);
     this.camera.step(dt, s.inertia);
     if (s.autoRotate && !this.reducedMotion && !this.drag && !this.camera.locked2d && now - this.lastInput > s.rotateIdle * 1000) {
       const sp = (s.rotateSpeed * Math.PI) / 180;
@@ -1785,6 +1871,7 @@ export class Engine {
     const f = this.uniforms(dpr, lvl);
     this.renderer.render(f);
     this.afterRender(cw, ch);
+    if (this.recorder) this.drawRecordingFrame();
     // fps
     this.fpsFrames++;
     if (now - this.fpsT0 > 500) {
@@ -1818,7 +1905,7 @@ export class Engine {
     this.frameCount++;
     const s = this.s, cam = this.camera, r = this.renderer!;
     const h = r.height;
-    const focus = !!this.search || this.isolate >= 0 || !!this.lasso || !!this.satFocus;
+    const focus = !!this.search || this.isolate >= 0 || !!this.lasso || !!this.satFocus || this.focusActive;
     const near = Math.max(0.05, cam.dist - 1.6), far = cam.dist + 1.8;
     const origin: number[] = this.curShape === "brain" ? [0, -2.05, -0.48] : [0, 0, 0];
     const kc = [s.edgeLinkColor, s.edgeMutualColor, s.edgeTagColor, s.edgeFolderColor, s.edgeSimilarColor].flatMap((c: string) => hexToRgb(c));
@@ -1838,7 +1925,7 @@ export class Engine {
       drawDust: true,
       decorAlpha: decorW * 0.6,
       decorColor: hexToRgb(this.theme.light ? "#30405a" : "#c9d6ff"),
-      starAlpha: s.stars && !this.theme.light ? 0.55 : 0,
+      starAlpha: s.stars && !this.theme.light ? s.starBright : 0,
       bloom: { on: s.bloom && lvl < 2, strength: this.num("bloomStrength"), threshold: this.num("bloomThreshold"), scale: +s.bloomScale },
       shared: {
         uView: cam.view,
@@ -1894,7 +1981,7 @@ export class Engine {
         uKindAlpha: ka,
         uCurve: ["straight", "arc", "bundled"].indexOf(s.edgeShape),
         uCurveAmt: this.num("edgeCurve"),
-        uOnlyActive: s.edgesOnlyActive,
+        uOnlyActive: s.edgesOnlyActive || this.focusActive,
         uHighlight: this.num("edgeHighlight"),
         uDepthFade: this.num("edgeDepthFade"),
         uBrightness: bright,
@@ -1923,20 +2010,25 @@ export class Engine {
           items.push({ key: "c" + c, text: (this.names[c] ?? "").toUpperCase(), sub: String(this.clusterSize[c]), x: out[0], y: out[1], prio: 1000 + this.clusterSize[c], kind: "cluster" });
         }
       }
-      if (s.hubLabels > 0 && this.camera.dist < s.labelZoom) {
+      const right = s.labelPlace === "right";
+      const cands = this.labelCandidates();
+      if (cands.length) {
         const pos = this.morphT < 1 ? this.currentNodePositions() : null;
-        for (const i of this.hubs.slice(0, s.hubLabels)) {
+        for (const i of cands) {
           if (this.state[i * 4] & FLAG.HIDDEN || this.birth[i] > (this.growT < 1 ? this.growT : 2)) continue;
+          // in focus mode only the visible neighbourhood is labelled
+          if (this.focusActive && !(this.state[i * 4] & (FLAG.MATCH | FLAG.HOVER | FLAG.SELECTED))) continue;
           const p: V3 = pos ? [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]] : [this.posB[i * 4], this.posB[i * 4 + 1], this.posB[i * 4 + 2]];
-          if (!this.camera.project(p, w, h, out)) continue;
-          items.push({ key: "h" + i, text: this.data.nodes[i].title, x: out[0], y: out[1] - 12, prio: this.base.pagerank[i] * 100, kind: "hub" });
+          if (!this.camera.project(p, w, h, out) || out[0] < 0 || out[1] < 0 || out[0] > w || out[1] > h) continue;
+          items.push({ key: "h" + i, text: this.data.nodes[i].title, x: right ? out[0] + 7 : out[0], y: right ? out[1] : out[1] - 12, prio: this.base.pagerank[i] * 100 + (this.hubMask[i] ? 10 : 0), kind: "hub", left: right });
         }
       }
       if (this.hover >= 0 && !this.card.root.classList.contains("is-on")) {
         const i = this.hover;
-        if (this.camera.project([this.posB[i * 4], this.posB[i * 4 + 1], this.posB[i * 4 + 2]], w, h, out)) items.push({ key: "h" + i, text: this.data.nodes[i].title, x: out[0], y: out[1] - 14, prio: 1e9, kind: "hub" });
+        const right = s.labelPlace === "right";
+        if (this.camera.project([this.posB[i * 4], this.posB[i * 4 + 1], this.posB[i * 4 + 2]], w, h, out)) items.push({ key: "h" + i, text: this.data.nodes[i].title, x: right ? out[0] + 8 : out[0], y: right ? out[1] : out[1] - 14, prio: 1e9, kind: "hub", left: right });
       }
-      this.labels.update(items, s.labelCollide);
+      this.lastLabels = this.labels.update(items, s.labelCollide);
     }
     // satellites
     const decorW = this.curShape === "sphere" ? easeIO(this.morphT) : this.prevShape === "sphere" && this.morphT < 1 ? 1 - easeIO(this.morphT) : 0;
@@ -2024,6 +2116,415 @@ export class Engine {
     const blob = await new Promise<Blob | null>((res) => out.toBlob(res, "image/png"));
     if (blob) await this.host.savePng(blob, `synapse-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.png`);
     return blob;
+  }
+
+  // ===================================================================== toolbar
+  get scopeMode(): "global" | "local" {
+    return this.scope.mode;
+  }
+
+  private layoutToolbar(): void {
+    const s = this.s;
+    this.toolbar.layout(s.toolbarButtons, s.flySearch, s.scopeSwitch);
+    this.toolbar.setScope(this.scope.mode);
+    this.toolbar.setDim(s.dimension);
+    this.syncToolbar();
+  }
+
+  private syncToolbar(): void {
+    const s = this.s;
+    const tb = this.toolbar;
+    tb.setPressed("labels", !!s.labelsOn);
+    tb.setPressed("focus", !!s.focusMode);
+    tb.setPressed("heat", !!s.heatOn);
+    tb.setPressed("timelapse", this.timelapseOpen);
+    tb.setPressed("legend", !!s.legendOn);
+    tb.setPressed("settings", this.drawer.open);
+    tb.setPressed("bookmarks", this.pop.openId === "bookmarks");
+    tb.setPressed("history", this.pop.openId === "history");
+    tb.setPressed("shape", this.pop.openId === "shape");
+    this.dpad.setPressed("panMode", this.panDrag);
+  }
+
+  /** Toolbar buttons (also used by commands and keys). */
+  toolbarAction(id: string, anchor?: HTMLElement): void {
+    const s = this.s;
+    const a = anchor ?? this.toolbar.button(id) ?? this.toolbar.root;
+    switch (id) {
+      case "labels":
+        this.set("labelsOn", !s.labelsOn);
+        break;
+      case "focus":
+        this.set("focusMode", !s.focusMode);
+        this.toast(s.focusMode ? "Focus mode: hover or select a note" : "Focus mode off", 1400);
+        break;
+      case "heat":
+        this.set("heatOn", !s.heatOn);
+        break;
+      case "timelapse":
+        this.toggleTimelapse();
+        break;
+      case "bookmarks":
+        this.pop.toggle("bookmarks", a, (r) => this.buildBookmarks(r));
+        break;
+      case "history":
+        this.pop.toggle("history", a, (r) => this.buildHistory(r));
+        break;
+      case "shape":
+        this.pop.toggle("shape", a, (r) => {
+          popTitle(r, "Shape");
+          for (const [sid, label] of SHAPE_OPTS) popItem(r, label, { checked: sid === this.curShape, onClick: () => void this.setShape(sid) });
+        });
+        break;
+      case "legend":
+        this.set("legendOn", !s.legendOn);
+        break;
+      case "png":
+        void this.exportPng(s.exportScale, s.exportTransparent);
+        break;
+      case "dim":
+        this.set("dimension", s.dimension === "2d" ? "3d" : "2d");
+        break;
+      case "settings":
+        this.drawer.toggle();
+        break;
+    }
+    this.syncToolbar();
+  }
+
+  // ----- fly-to search
+  private suggest(q: string): FlyItem[] {
+    if (!this.data) return [];
+    const needle = q.toLowerCase();
+    const scored: [number, number][] = [];
+    const nodes = this.data.nodes;
+    for (let i = 0; i < nodes.length; i++) {
+      const k = nodes[i].kind;
+      if (k !== KIND.NOTE && k !== KIND.CANVAS) continue;
+      const sc = fuzzyScore(needle, nodes[i].title.toLowerCase());
+      if (sc > 0) scored.push([sc + (this.base?.pagerank[i] ?? 0) * 0.5, i]);
+    }
+    scored.sort((a, b) => b[0] - a[0]);
+    return scored.slice(0, 8).map(([, i]) => ({
+      i,
+      title: nodes[i].title,
+      sub: nodes[i].folder,
+      color: rgbToHex([this.style[i * 4], this.style[i * 4 + 1], this.style[i * 4 + 2]]),
+    }));
+  }
+
+  /** Fly to a note and select it. */
+  flyToNode(i: number): void {
+    if (i < 0 || i >= this.n) return;
+    this.focusNode(i);
+  }
+
+  // ----- global / local
+  async setScope(mode: "global" | "local"): Promise<void> {
+    if (mode === this.scope.mode) return;
+    this.scope.mode = mode;
+    if (mode === "local") this.scope.center = this.host.activeNote?.() ?? this.scope.center ?? null;
+    this.host.scopeChanged?.(mode);
+    this.toolbar.setScope(mode);
+    this.curShape = this.shapeSetting();
+    this.shapeCache.clear();
+    this.lastInput = 0;
+    await this.reload("settings");
+  }
+
+  // ----- hubs & labels
+  private computeHubs(): void {
+    if (!this.data || !this.base) return;
+    const n = this.n, s = this.s;
+    const m = new Uint8Array(n);
+    if (s.hubMode === "threshold") {
+      for (let i = 0; i < n; i++) {
+        const nd = this.data.nodes[i];
+        if (nd.links + nd.backlinks > s.hubThreshold) m[i] = 1;
+      }
+    } else for (const i of this.hubs.slice(0, s.hubCount)) m[i] = 1;
+    this.hubMask = m;
+  }
+
+  /** Notes that may get a label this frame, most important first (level of detail). */
+  private labelCandidates(): number[] {
+    const s = this.s;
+    const max = s.labelMax as number;
+    switch (s.labelMode) {
+      case "never":
+        return [];
+      case "always":
+        return this.hubs.slice(0, max);
+      case "zoom": {
+        // the closer the camera, the more labels (quadratic in the zoom factor)
+        const k = Math.max(0, s.labelZoom / Math.max(0.3, this.camera.dist));
+        return this.hubs.slice(0, Math.max(3, Math.min(max, Math.round(max * 0.15 * k * k))));
+      }
+      default: {
+        if (this.camera.dist > s.labelZoom) return [];
+        if (s.hubMode === "threshold") return this.hubs.filter((i) => this.hubMask[i]).slice(0, max);
+        return this.hubs.slice(0, Math.min(max, s.hubLabels));
+      }
+    }
+  }
+
+  // ----- camera pad / keyboard navigation
+  /** Start / stop a held navigation action. Short taps still move a noticeable step. */
+  hold(action: string, on: boolean): void {
+    if (on) {
+      this.held.set(action, performance.now());
+      this.noteInput();
+      this.requestRender();
+      return;
+    }
+    const t0 = this.held.get(action);
+    if (t0 === undefined) return;
+    const left = 180 - (performance.now() - t0);
+    if (left > 0) this.win.setTimeout(() => this.held.get(action) === t0 && this.held.delete(action), left);
+    else this.held.delete(action);
+    this.requestRender();
+  }
+
+  navTap(action: string): void {
+    this.noteInput();
+    if (action === "fit") this.fitCamera(true, this.startView());
+    else if (action === "panMode") {
+      this.panDrag = !this.panDrag;
+      this.toast(this.panDrag ? "Drag moves the camera" : "Drag rotates the camera", 1400);
+    } else if (NAV_HOLD.has(action)) {
+      this.hold(action, true);
+      this.hold(action, false);
+    }
+    this.syncToolbar();
+    this.requestRender();
+  }
+
+  private stepNav(dt: number): void {
+    const h = this.held;
+    if (!h.size && !this.nav.some((v) => Math.abs(v) > 1e-3)) return;
+    const s = this.s;
+    const target = [
+      (h.has("panRight") ? 1 : 0) - (h.has("panLeft") ? 1 : 0),
+      (h.has("panUp") ? 1 : 0) - (h.has("panDown") ? 1 : 0),
+      (h.has("rotRight") ? 1 : 0) - (h.has("rotLeft") ? 1 : 0),
+      (h.has("zoomIn") ? 1 : 0) - (h.has("zoomOut") ? 1 : 0),
+    ];
+    // exponential smoothing towards the target velocity ("Smoothing" setting)
+    const rate = 4 + 40 * (1 - s.navEase);
+    const a = 1 - Math.exp(-dt * rate);
+    for (let k = 0; k < 4; k++) {
+      this.nav[k] += (target[k] - this.nav[k]) * a;
+      if (!h.size && Math.abs(this.nav[k]) < 1e-3) this.nav[k] = 0;
+    }
+    const [px, py, rot, zm] = this.nav;
+    if (px || py) this.camera.pan(px * dt * 0.7 * s.panSpeed, -py * dt * 0.7 * s.panSpeed);
+    if (rot && !this.camera.locked2d) this.camera.yaw -= rot * dt * 1.3 * s.orbitSpeed;
+    if (zm) this.camera.zoom(Math.exp(-zm * dt * 1.4 * s.zoomSpeed), s.zoomMin, s.zoomMax);
+  }
+
+  // ----- history
+  /** Remember a visited note (graph clicks, fly-to, and notes opened in Obsidian). */
+  visit(path: string): void {
+    if (this.history[this.histIdx] === path) return;
+    this.history = this.history.slice(0, this.histIdx + 1).filter((p) => p !== path);
+    this.history.push(path);
+    const max = this.s.historyMax as number;
+    if (this.history.length > max) this.history = this.history.slice(-max);
+    this.histIdx = this.history.length - 1;
+    if (this.pop.openId === "history") this.pop.refresh((r) => this.buildHistory(r));
+  }
+
+  historyStep(d: number): void {
+    const j = this.histIdx + d;
+    if (j < 0 || j >= this.history.length || !this.data) return;
+    this.histIdx = j;
+    const i = this.data.nodes.findIndex((n) => n.id === this.history[j]);
+    if (i >= 0) this.focusNode(i, false);
+    else this.toast("That note is not in this graph.", 1400);
+    if (this.pop.openId === "history") this.pop.refresh((r) => this.buildHistory(r));
+  }
+
+  private buildHistory(r: HTMLElement): void {
+    const setIcon = this.host.setIcon.bind(this.host);
+    popTitle(r, "History");
+    const nav = el("div", { cls: "sy-pop-nav" }, r);
+    const mk = (icon: string, label: string, d: number, dis: boolean) => {
+      const b = el("button", { cls: "sy-tbtn", attr: { "aria-label": label, title: label } }, nav);
+      setIcon(b, icon);
+      b.disabled = dis;
+      b.onclick = () => this.historyStep(d);
+    };
+    mk("arrow-left", "Back", -1, this.histIdx <= 0);
+    mk("arrow-right", "Forward", 1, this.histIdx >= this.history.length - 1);
+    if (!this.history.length) {
+      popItem(r, "Nothing visited yet", { disabled: true, onClick: () => {} });
+      return;
+    }
+    for (let j = this.history.length - 1; j >= Math.max(0, this.history.length - 15); j--) {
+      const path = this.history[j];
+      const i = this.data?.nodes.findIndex((n) => n.id === path) ?? -1;
+      const title = i >= 0 ? this.data!.nodes[i].title : path.split("/").pop()!.replace(/\.md$/, "");
+      popItem(r, title, {
+        checked: j === this.histIdx,
+        color: i >= 0 ? rgbToHex([this.style[i * 4], this.style[i * 4 + 1], this.style[i * 4 + 2]]) : undefined,
+        onClick: () => this.historyStep(j - this.histIdx),
+      });
+    }
+  }
+
+  // ----- bookmarks
+  private get bookmarks(): Bookmark[] {
+    return (this.store.bookmarks ??= []);
+  }
+
+  private pose(): CameraPose {
+    const c = this.camera;
+    return { yaw: c.yaw, pitch: c.pitch, dist: c.dist, target: [...c.target] as [number, number, number] };
+  }
+
+  saveViewBookmark(): void {
+    const n = this.bookmarks.filter((b) => b.kind === "view").length + 1;
+    const shape = SHAPE_OPTS.find((o) => o[0] === this.curShape)?.[1] ?? this.curShape;
+    this.bookmarks.push({ id: Math.random().toString(36).slice(2, 10), name: `View ${n} · ${shape}`, kind: "view", cam: this.pose(), shape: this.curShape });
+    this.saveSoon();
+    this.toast("View saved to bookmarks.", 1200);
+    if (this.pop.openId === "bookmarks") this.pop.refresh((r) => this.buildBookmarks(r));
+  }
+
+  private saveNoteBookmark(i: number): void {
+    const nd = this.data?.nodes[i];
+    if (!nd || this.bookmarks.some((b) => b.kind === "note" && b.path === nd.id)) return;
+    this.bookmarks.push({ id: Math.random().toString(36).slice(2, 10), name: nd.title, kind: "note", path: nd.id });
+    this.saveSoon();
+  }
+
+  private gotoBookmark(b: Bookmark): void {
+    if (b.kind === "note" && b.path) {
+      const i = this.data?.nodes.findIndex((n) => n.id === b.path) ?? -1;
+      if (i >= 0) this.flyToNode(i);
+      else this.toast("That note is not in this graph.", 1400);
+      return;
+    }
+    if (b.cam) {
+      const go = () => this.camera.flyTo({ ...b.cam!, target: [...b.cam!.target] as V3 }, this.reducedMotion ? 0 : this.s.focusDuration);
+      if (b.shape && b.shape !== this.curShape && (SHAPES as readonly string[]).includes(b.shape)) void this.setShape(b.shape).then(go);
+      else go();
+      this.requestRender();
+    }
+  }
+
+  private buildBookmarks(r: HTMLElement): void {
+    const setIcon = this.host.setIcon.bind(this.host);
+    popTitle(r, "Bookmarks");
+    popItem(r, "Save current view", { onClick: () => this.saveViewBookmark() });
+    const sel = this.selected >= 0 ? this.selected : -1;
+    popItem(r, sel >= 0 ? `Save “${this.data!.nodes[sel].title}”` : "Save selected note", {
+      disabled: sel < 0,
+      onClick: () => {
+        this.saveNoteBookmark(sel);
+        this.pop.refresh((x) => this.buildBookmarks(x));
+      },
+    });
+    if (this.bookmarks.length) popTitle(r, "Saved");
+    for (const b of this.bookmarks) {
+      popItem(r, b.name, {
+        sub: b.kind === "view" ? "view" : "note",
+        onClick: () => this.gotoBookmark(b),
+        setIcon,
+        onDelete: () => {
+          this.store.bookmarks = this.bookmarks.filter((x) => x.id !== b.id);
+          this.saveSoon();
+          this.pop.refresh((x) => this.buildBookmarks(x));
+        },
+      });
+    }
+  }
+
+  // ----- folder / tag colour keys for the settings editors
+  private colorKeys(src: "folders" | "tags"): string[] {
+    if (src === "folders") {
+      const f = this.host.vaultFolders?.() ?? this.data?.nodes.filter((n) => n.kind === KIND.NOTE).map((n) => n.folder) ?? [];
+      return folderColorKeys(f);
+    }
+    const tags = this.host.vaultTags?.() ?? [...new Set(this.data?.nodes.flatMap((n) => n.tags) ?? [])];
+    return [...tags].sort((a, b) => a.localeCompare(b));
+  }
+
+  // ----- time-lapse
+  toggleTimelapse(): void {
+    this.timelapseOpen = !this.timelapseOpen;
+    if (this.timelapseOpen) {
+      this.growT = 0;
+      this.growDir = 1;
+      this.growing = true;
+      this.updateTimeline();
+    } else if (this.recorder) this.stopRecording();
+    this.updateChrome();
+    this.syncToolbar();
+    this.requestRender();
+  }
+
+  private toggleRecording(): void {
+    if (this.recorder) return this.stopRecording();
+    const Rec = (this.win as unknown as { MediaRecorder?: typeof MediaRecorder }).MediaRecorder;
+    if (!Rec) return this.toast("Video recording is not available here.");
+    const c = this.doc.createElement("canvas");
+    c.width = this.canvas.width;
+    c.height = this.canvas.height;
+    const stream = (c as HTMLCanvasElement & { captureStream(fps?: number): MediaStream }).captureStream(30);
+    const type = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((t) => Rec.isTypeSupported(t));
+    if (!type) return this.toast("No supported video format.");
+    this.recCanvas = c;
+    this.recChunks = [];
+    const rec = new Rec(stream, { mimeType: type, videoBitsPerSecond: 8_000_000 });
+    rec.ondataavailable = (e) => e.data.size && this.recChunks.push(e.data);
+    rec.onstop = () => {
+      const blob = new Blob(this.recChunks, { type: "video/webm" });
+      this.recChunks = [];
+      void this.host.savePng(blob, `synapse-timelapse-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.webm`);
+      this.toast("Time-lapse saved as video.", 2000);
+    };
+    this.recorder = rec;
+    rec.start(250);
+    // replay from the beginning while recording
+    this.growT = 0;
+    this.growDir = 1;
+    this.growing = true;
+    this.timeline.setRecording(true);
+    this.toast("Recording… stops at the end of the replay.", 1600);
+    this.requestRender();
+  }
+
+  private stopRecording(): void {
+    const r = this.recorder;
+    this.recorder = null;
+    this.recCanvas = null;
+    this.timeline.setRecording(false);
+    if (r && r.state !== "inactive") r.stop();
+  }
+
+  /** Copy the rendered frame (and the visible labels) into the recording canvas. */
+  private drawRecordingFrame(): void {
+    const c = this.recCanvas;
+    if (!c) return;
+    if (c.width !== this.canvas.width || c.height !== this.canvas.height) {
+      c.width = this.canvas.width;
+      c.height = this.canvas.height;
+    }
+    const g = c.getContext("2d");
+    if (!g) return;
+    g.fillStyle = this.theme.bg;
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(this.canvas, 0, 0);
+    const k = c.width / Math.max(1, this.canvas.clientWidth);
+    g.font = `${this.s.labelSize * k}px ${getComputedStyle(this.labels.root).getPropertyValue("--sy-label-font") || "sans-serif"}`;
+    g.fillStyle = this.s.labelColor;
+    g.textBaseline = "middle";
+    for (const l of this.lastLabels) {
+      g.textAlign = l.left ? "left" : "center";
+      g.fillText(l.text, l.x * k, l.y * k);
+    }
+    if (!this.growing && this.growT >= 1) this.stopRecording();
   }
 
   // ===================================================================== external hooks
@@ -2161,4 +2662,22 @@ function restoreCache(c: LayoutCache): { base: BaseResult; shape: ShapeEntry } {
   };
   const res: ShapeResult = { shape: SHAPES.indexOf(c.shape as never), nodes: f32(c.nodes), dust: f32(c.dust), stagger: f32(c.stagger), ms: 0 };
   return { base, shape: { res, stagger: "" } };
+}
+
+const NAV_HOLD = new Set(["panUp", "panDown", "panLeft", "panRight", "rotLeft", "rotRight", "zoomIn", "zoomOut"]);
+
+/** Subsequence match with bonuses for word starts and consecutive characters (0 = no match). */
+function fuzzyScore(q: string, t: string): number {
+  if (!q) return 0;
+  const direct = t.indexOf(q);
+  if (direct >= 0) return 100 - direct + (direct === 0 ? 50 : 0) - t.length * 0.1;
+  let score = 0, ti = 0, run = 0;
+  for (const ch of q) {
+    const j = t.indexOf(ch, ti);
+    if (j < 0) return 0;
+    run = j === ti ? run + 1 : 0;
+    score += 1 + run * 2 + (j === 0 || t[j - 1] === " " || t[j - 1] === "-" ? 3 : 0);
+    ti = j + 1;
+  }
+  return score - t.length * 0.05;
 }

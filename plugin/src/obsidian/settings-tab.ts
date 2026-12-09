@@ -1,7 +1,8 @@
 // Obsidian settings tab, generated from the same schema as the in-view drawer.
 
 import { App, PluginSettingTab, Setting } from "obsidian";
-import { SCHEMA, SECTIONS, SettingDef, sectionDefaults } from "../engine/settings/schema";
+import { SCHEMA, SECTIONS, SettingDef, sectionDefaults, ColorMapDef, OrderDef } from "../engine/settings/schema";
+import { folderColorKeys, keyColors } from "../engine/style";
 import { fmtValue } from "../engine/ui/drawer";
 import type SynapsePlugin from "./main";
 
@@ -61,6 +62,63 @@ export class SynapseSettingTab extends PluginSettingTab {
       );
     }
     containerEl.scrollTop = scroll;
+  }
+
+  private colorMap(parent: HTMLElement, st: Setting, d: ColorMapDef): void {
+    const s = this.plugin.store.settings;
+    const data = this.plugin.data;
+    const keys = d.source === "folders" ? folderColorKeys(data.vaultFolders()) : data.vaultTags().sort((a, b) => a.localeCompare(b));
+    const cur = (s[d.key] ?? {}) as Record<string, string>;
+    const auto = keyColors(keys, s, cur);
+    st.addButton((b) => b.setButtonText("Back to palette").onClick(() => {
+      this.plugin.setSetting(d.key, {});
+      this.display();
+    }));
+    const max = 60;
+    for (const k of keys.slice(0, max)) {
+      new Setting(parent)
+        .setName(d.source === "tags" ? "#" + k : k)
+        .setClass("synapse-settings-sub")
+        .addColorPicker((c) => c.setValue(auto[k]).onChange((v) => {
+          const now = { ...((this.plugin.store.settings[d.key] ?? {}) as Record<string, string>), [k]: v };
+          this.plugin.setSetting(d.key, now);
+        }))
+        .addExtraButton((b) => b.setIcon("rotate-ccw").setTooltip("Use palette colour").setDisabled(!(k in cur)).onClick(() => {
+          const now = { ...((this.plugin.store.settings[d.key] ?? {}) as Record<string, string>) };
+          delete now[k];
+          this.plugin.setSetting(d.key, now);
+          this.display();
+        }));
+    }
+    if (keys.length > max) st.setDesc(d.help + ` (First ${max} of ${keys.length}; all are editable in the graph drawer.)`);
+    st.settingEl.addClass("synapse-settings-parent");
+  }
+
+  private order(parent: HTMLElement, st: Setting, d: OrderDef): void {
+    const list = (this.plugin.store.settings[d.key] as { id: string; on: boolean }[]).map((x) => ({ ...x }));
+    const label = (id: string) => d.options.find((o) => o[0] === id)?.[1] ?? id;
+    const save = () => {
+      this.plugin.setSetting(d.key, list);
+      this.display();
+    };
+    list.forEach((it, i) => {
+      new Setting(parent)
+        .setName(label(it.id))
+        .setClass("synapse-settings-sub")
+        .addExtraButton((b) => b.setIcon("arrow-up").setTooltip("Move up").setDisabled(i === 0).onClick(() => {
+          [list[i - 1], list[i]] = [list[i], list[i - 1]];
+          save();
+        }))
+        .addExtraButton((b) => b.setIcon("arrow-down").setTooltip("Move down").setDisabled(i === list.length - 1).onClick(() => {
+          [list[i + 1], list[i]] = [list[i], list[i + 1]];
+          save();
+        }))
+        .addToggle((c) => c.setValue(it.on).onChange((v) => {
+          it.on = v;
+          this.plugin.setSetting(d.key, list);
+        }));
+    });
+    st.settingEl.addClass("synapse-settings-parent");
   }
 
   private matches(d: SettingDef): boolean {
@@ -128,6 +186,12 @@ export class SynapseSettingTab extends PluginSettingTab {
             );
         }
         st.settingEl.addClass("synapse-settings-parent");
+        break;
+      case "colormap":
+        this.colorMap(parent, st, d);
+        break;
+      case "order":
+        this.order(parent, st, d);
         break;
       default:
         st.setDesc(d.help + " (Edit this in the graph view's settings drawer.)");

@@ -29,7 +29,7 @@ export class SynapseView extends ItemView {
     return VIEW_TYPE;
   }
   getDisplayText(): string {
-    return this.gscope.mode === "local" ? "Synapse (local)" : "Synapse";
+    return this.gscope.mode === "local" ? "Synapse (local)" : "Synapse graph";
   }
   getIcon(): string {
     return "brain-circuit";
@@ -192,6 +192,23 @@ class ViewHost implements Host {
     a.click();
     a.remove();
     this.win.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  vaultFolders(): string[] {
+    return this.plugin.data.vaultFolders();
+  }
+
+  vaultTags(): string[] {
+    return this.plugin.data.vaultTags();
+  }
+
+  activeNote(): string | null {
+    return this.view.app.workspace.getActiveFile()?.path ?? this.plugin.lastFile ?? null;
+  }
+
+  scopeChanged(): void {
+    // the mode is part of the view state (getState reads gscope); persist the layout
+    this.view.app.workspace.requestSaveLayout();
   }
 
   embed(texts: string[], s: Settings, onProgress: (d: number, t: number) => void) {

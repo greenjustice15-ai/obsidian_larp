@@ -41,6 +41,7 @@ out vec4 vColor;
 out vec2 vUV;
 out float vCore;
 out float vRing;
+out float vGlow;  // 0..1: halo on this point (glow mode "hubs only" zeroes non-hubs)
 
 vec3 adjust(vec3 c) {
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -111,6 +112,7 @@ void main() {
   if (isNode && hover) col = mix(col, uHoverColor, 0.35) * 1.4;
   vColor = vec4(col, alpha);
   vRing = (isNode && sel) ? uSelectRing : 0.0;
+  vGlow = st.a;
 
   float quad = px * (1.0 + uGlowRadius);
   vCore = 1.0 / (1.0 + uGlowRadius);

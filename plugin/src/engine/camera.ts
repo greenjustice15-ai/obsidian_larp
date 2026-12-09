@@ -13,6 +13,8 @@ export class Camera {
   fov = 40;
   locked2d = false;
   parallax: [number, number] = [0, 0];
+  /** flight easing: smooth (ease-out), inout or linear */
+  ease = "smooth";
   private tween: { from: { yaw: number; pitch: number; dist: number; target: V3 }; to: { yaw: number; pitch: number; dist: number; target: V3 }; t: number; dur: number } | null = null;
 
   view = new Float32Array(16);
@@ -71,7 +73,8 @@ export class Camera {
       const tw = this.tween;
       tw.t = Math.min(1, tw.t + dt / tw.dur);
       // critically-damped-ish spring feel: ease-out-quint with slight overshoot-free settle
-      const e = 1 - Math.pow(1 - tw.t, 4);
+      const t = tw.t;
+      const e = this.ease === "linear" ? t : this.ease === "inout" ? (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2) : 1 - Math.pow(1 - t, 4);
       this.yaw = lerp(tw.from.yaw, tw.to.yaw, e);
       this.pitch = lerp(tw.from.pitch, tw.to.pitch, e);
       this.dist = lerp(tw.from.dist, tw.to.dist, e);

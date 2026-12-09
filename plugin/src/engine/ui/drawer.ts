@@ -1,5 +1,5 @@
 // In-view settings drawer, generated from the schema. Live preview on every change.
-import { SCHEMA, SECTIONS, SettingDef, Settings, SliderDef, ColorRule, ACTIONS, SectionId } from "../settings/schema";
+import { SCHEMA, SECTIONS, SettingDef, Settings, SliderDef, ColorRule, ACTIONS, SectionId, ColorMapDef, OrderDef } from "../settings/schema";
 import type { Preset } from "../settings/presets";
 import { el, clear } from "./dom";
 
@@ -20,6 +20,10 @@ export interface DrawerHost {
   recompute(): void;
   clearCache(): void;
   setIcon(e: HTMLElement, name: string): void;
+  /** Folder keys / tags of the current graph, most frequent first. */
+  keys(source: "folders" | "tags"): string[];
+  /** The colour a key currently gets (override or palette). */
+  autoColors(source: "folders" | "tags"): Record<string, string>;
 }
 
 export function fmtValue(d: SliderDef, v: number): string {
@@ -333,6 +337,10 @@ export class Drawer {
         return { row, sync: this.paletteEditor(d.key, row, help) };
       case "shortcuts":
         return { row, sync: this.shortcutEditor(d.key, row, help) };
+      case "colormap":
+        return { row, sync: this.colorMapEditor(d, row, help) };
+      case "order":
+        return { row, sync: this.orderEditor(d, row, help) };
     }
   }
 
@@ -452,6 +460,89 @@ export class Drawer {
       });
       const add = el("button", { cls: "sy-btn sy-btn-small", text: "+" , attr: { "aria-label": "Add stop" } }, list);
       add.onclick = () => commit([...get(), "#ffffff"]);
+    };
+    return render;
+  }
+
+  private colorMapEditor(d: ColorMapDef, row: HTMLElement, help: HTMLElement): () => void {
+    const box = el("div", { cls: "sy-cmap" }, row);
+    row.insertBefore(box, help);
+    const render = () => {
+      clear(box);
+      const map = (this.h.settings()[d.key] ?? {}) as Record<string, string>;
+      const auto = this.h.autoColors(d.source);
+      const keys = this.h.keys(d.source);
+      for (const k of Object.keys(map)) if (!keys.includes(k)) keys.push(k);
+      if (!keys.length) el("div", { cls: "sy-help", text: "Open the graph to list your " + d.source + "." }, box);
+      for (const k of keys.slice(0, 80)) {
+        const line = el("div", { cls: "sy-cmap-row" + (map[k] ? " is-set" : "") }, box);
+        const sw = el("input", { cls: "sy-swatch", attr: { type: "color", "aria-label": `Colour of ${k}` } }, line);
+        sw.value = map[k] ?? auto[k] ?? "#888888";
+        el("span", { cls: "sy-cmap-key", text: d.source === "tags" ? "#" + k : k }, line);
+        sw.onchange = () => {
+          this.h.set(d.key, { ...(this.h.settings()[d.key] as Record<string, string>), [k]: sw.value });
+          render();
+        };
+        if (map[k]) {
+          const x = el("button", { cls: "sy-icon-btn sy-icon-tiny", attr: { "aria-label": `Reset colour of ${k}` } }, line);
+          this.h.setIcon(x, "rotate-ccw");
+          x.onclick = () => {
+            const m = { ...(this.h.settings()[d.key] as Record<string, string>) };
+            delete m[k];
+            this.h.set(d.key, m);
+            render();
+          };
+        }
+      }
+      const acts = el("div", { cls: "sy-btn-row" }, box);
+      const gen = el("button", { cls: "sy-btn sy-btn-small", text: "Fix current palette colours" }, acts);
+      gen.onclick = () => {
+        this.h.set(d.key, { ...this.h.autoColors(d.source), ...(this.h.settings()[d.key] as Record<string, string>) });
+        render();
+      };
+      const clr = el("button", { cls: "sy-btn sy-btn-small", text: "Back to palette" }, acts);
+      clr.onclick = () => {
+        this.h.set(d.key, {});
+        render();
+      };
+    };
+    return render;
+  }
+
+  private orderEditor(d: OrderDef, row: HTMLElement, help: HTMLElement): () => void {
+    const box = el("div", { cls: "sy-order" }, row);
+    row.insertBefore(box, help);
+    const label = (id: string) => d.options.find((o) => o[0] === id)?.[1] ?? id;
+    const render = () => {
+      clear(box);
+      const list = (this.h.settings()[d.key] as { id: string; on: boolean }[]).map((x) => ({ ...x }));
+      const commit = () => {
+        this.h.set(d.key, list);
+        render();
+      };
+      list.forEach((it, i) => {
+        const line = el("div", { cls: "sy-order-row" }, box);
+        const sw = el("button", { cls: "sy-switch", attr: { role: "switch", "aria-checked": String(it.on), "aria-label": label(it.id) } }, line);
+        sw.onclick = () => {
+          it.on = !it.on;
+          commit();
+        };
+        el("span", { cls: "sy-order-label", text: label(it.id) }, line);
+        const up = el("button", { cls: "sy-icon-btn sy-icon-tiny", attr: { "aria-label": `Move ${label(it.id)} up` } }, line);
+        this.h.setIcon(up, "chevron-up");
+        up.disabled = i === 0;
+        up.onclick = () => {
+          [list[i - 1], list[i]] = [list[i], list[i - 1]];
+          commit();
+        };
+        const dn = el("button", { cls: "sy-icon-btn sy-icon-tiny", attr: { "aria-label": `Move ${label(it.id)} down` } }, line);
+        this.h.setIcon(dn, "chevron-down");
+        dn.disabled = i === list.length - 1;
+        dn.onclick = () => {
+          [list[i + 1], list[i]] = [list[i], list[i + 1]];
+          commit();
+        };
+      });
     };
     return render;
   }
