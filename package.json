@@ -1,6 +1,6 @@
 {
   "name": "synapse-graph",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A lightweight, GPU-rendered, hyper-customizable point-cloud graph view for Obsidian (Rust/WASM + WebGL2).",
   "private": true,
   "license": "MIT",

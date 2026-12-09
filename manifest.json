@@ -1,7 +1,7 @@
 {
   "id": "synapse-graph",
   "name": "Synapse",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minAppVersion": "1.4.0",
   "description": "A lightweight, GPU-rendered point-cloud graph view: morph between a brain, a sphere, a galaxy and a force graph, replay your vault growing, and customise everything.",
   "author": "Synapse contributors",
