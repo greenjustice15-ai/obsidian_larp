@@ -586,12 +586,14 @@ export interface PlacedLabel {
 export class Labels {
   readonly root: HTMLElement;
   private pool = new Map<string, HTMLElement>();
+  private size = 10;
   constructor(parent: HTMLElement) {
     this.root = el("div", { cls: "sy-labels", attr: { "aria-hidden": "true" } }, parent);
   }
   style(s: Settings): void {
     const fam = s.labelFont === "mono" ? "var(--font-monospace, ui-monospace, SFMono-Regular, Menlo, monospace)" : s.labelFont === "serif" ? "Georgia, 'Iowan Old Style', serif" : s.labelFont === "custom" ? `"${String(s.labelFontCustom).replace(/["\\]/g, "")}", sans-serif` : "var(--font-interface, system-ui, sans-serif)";
     this.root.style.setProperty("--sy-label-font", fam);
+    this.size = +s.labelSize || 10;
     this.root.style.setProperty("--sy-label-size", `${s.labelSize}px`);
     this.root.style.setProperty("--sy-label-color", s.labelColor);
     this.root.classList.toggle("has-outline", !!s.labelOutline);
@@ -613,8 +615,9 @@ export class Labels {
         if (it.sub) el("span", { cls: "sy-label-s", text: it.sub }, e);
         e.dataset.t = it.text + (it.sub ?? "");
       }
-      const w = (it.text.length + (it.sub?.length ?? 0) + 1) * (it.kind === "cluster" ? 6.6 : 6) + 6;
-      const h = 14;
+      // box estimate: ~0.6 em per character (monospace; wider fonts than that are rare), cluster labels have a count line
+      const w = (it.text.length + (it.sub?.length ?? 0) + 1) * this.size * (it.kind === "cluster" ? 0.66 : 0.6) + 6;
+      const h = this.size * (it.sub ? 2.4 : 1.4);
       const x0 = it.left ? it.x : it.x - w / 2;
       const box: [number, number, number, number] = [x0, it.y - h / 2, x0 + w, it.y + h / 2];
       if (collide && placed.some((p) => !(box[2] < p[0] || box[0] > p[2] || box[3] < p[1] || box[1] > p[3]))) {
