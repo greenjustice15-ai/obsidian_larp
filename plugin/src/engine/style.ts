@@ -110,10 +110,14 @@ export function keyColors(keys: string[], s: Settings, overrides: Record<string,
   const sorted = [...new Set(keys)].sort((a, b) => a.localeCompare(b));
   const k = Math.max(1, sorted.length);
   const pal = categorical(s.palette as string, k, s.customPalette as string[]);
+  // golden-ratio order spreads neighbours (alphabetically) around the palette; ranking the
+  // fractions turns it into a permutation, so no two keys share a colour
+  const frac = sorted.map((_, i) => (i * 0.6180339887) % 1);
+  const slot = new Array<number>(k);
+  [...frac.keys()].sort((a, b) => frac[a] - frac[b]).forEach((i, r) => (slot[i] = r));
   const out: Record<string, string> = {};
   sorted.forEach((key, i) => {
-    const slot = k > 2 ? Math.floor(((i * 0.6180339887) % 1) * k) : i;
-    out[key] = overrides[key] ?? rgbToHex(pal[slot % k]);
+    out[key] = overrides[key] ?? rgbToHex(pal[(k > 2 ? slot[i] : i) % k]);
   });
   return out;
 }
