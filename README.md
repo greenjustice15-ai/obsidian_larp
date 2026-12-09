@@ -88,7 +88,7 @@ Run the same command again to **update**. Your Synapse settings (`data.json`) ar
   To run the file directly use `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
 - On macOS / Linux install [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
   (`pwsh`) first, or use option 2.
-- While this repository is private, set `$env:GITHUB_TOKEN` to a token that can read it
+- For a private fork, pass `-Repo owner/name` and set `$env:GITHUB_TOKEN` to a token that can read it
   before running the installer.
 - The script only writes into the plugin folder and `community-plugins.json`. It never
   touches your notes.
@@ -245,7 +245,7 @@ when frames take clearly longer than the frame-rate cap allows (> 21 ms at 60 fp
 | "Restricted mode" | *Settings → Community plugins → Turn on community plugins*. |
 | The view stays empty or shows a wasm error | `synapse_core.wasm` is missing from the plugin folder. Reinstall with the installer or the zip. |
 | `install.ps1 cannot be loaded because running scripts is disabled` | Use the `irm … \| iex` one-liner, or `powershell -ExecutionPolicy Bypass -File .\install.ps1`. |
-| Installer: "Download failed … 404" | There is no release yet, or the repository is private (set `$env:GITHUB_TOKEN`). |
+| Installer: "Download failed … 404" | The version you asked for has no release, or a private fork is missing `$env:GITHUB_TOKEN`. |
 | Low frame rate | Lower *Quality* in the settings drawer, or leave it on *Auto*. Turning labels off saves about 1.5 ms per frame. |
 
 ## Building from source
