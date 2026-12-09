@@ -2,6 +2,7 @@
 // Feeds the open Synapse view a synthetic graph (nothing is read from or written to the vault),
 // renders N frames with gl.finish() after each (so CPU + GPU time is included), then restores
 // the real vault data. Usage of the result: median / p95 frame time per configuration.
+// Options (set by gpu-bench.sh): globalThis.__syBench = { n: nodes, labels: true|false }.
 (async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const leaf = app.workspace.getLeavesOfType("synapse-graph-view").find((l) => l.getViewState().state.mode === "global");
@@ -40,15 +41,23 @@
     t.sort((a, b) => a - b);
     return { median: +t[t.length >> 1].toFixed(2), p95: +t[Math.floor(t.length * 0.95)].toFixed(2), max: +t[t.length - 1].toFixed(2) };
   };
+  const opt = globalThis.__syBench ?? {};
+  const N = opt.n ?? 20000;
   const out = { canvas: [e.canvas.clientWidth, e.canvas.clientHeight], dpr: window.devicePixelRatio };
   try {
-    e.host.getData = async () => synth(20000, 60000);
-    Object.assign(e.s, { dustPerNode: 5, simBlend: 0, quality: "high", introGrowth: false, cacheLayout: false });
+    e.host.getData = async () => synth(N, N * 3);
+    Object.assign(e.s, { dustPerNode: 5, simBlend: 0, quality: "high", introGrowth: false, cacheLayout: false, labelsOn: !!opt.labels, labelMode: "always", labelMax: 120 });
     await e.reload("settings");
-    for (let i = 0; i < 200 && (e.n !== 20000 || e.morphT < 1); i++) { await wait(100); let T = performance.now(); for (let k = 0; k < 6; k++) e.frame((T += 17)); }
+    for (let i = 0; i < 200 && (e.n !== N || e.morphT < 1); i++) { await wait(100); let T = performance.now(); for (let k = 0; k < 6; k++) e.frame((T += 17)); }
     measure(30); // warm-up
-    out.config = { nodes: e.n, points: e.D, edges: e.edgeCount, quality: e.s.quality };
+    out.config = { nodes: e.n, points: e.D, edges: e.edgeCount, quality: e.s.quality, labels: e.s.labelsOn };
     out.high = measure(240);
+    out.labelsShown = e.lastLabels.length;
+    if (opt.labels) {
+      e.s.labelsOn = false;
+      out.highNoLabels = measure(240);
+      e.s.labelsOn = true;
+    }
     e.s.quality = "auto";
     out.autoLevel0 = measure(240);
     out.autoLevelAfter = e.autoLevel;
