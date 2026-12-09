@@ -32,7 +32,9 @@ export const P = {
   TAG_W: 33,
   DUST_SPREAD: 34,
   SHELL_SPACING: 35,
-  COUNT: 36,
+  CLOUD_CORE: 36,
+  CLOUD_SPACING: 37,
+  COUNT: 38,
 } as const;
 
 export const OUT = {
@@ -51,7 +53,7 @@ export const OUT = {
   TERMS: 12,
 } as const;
 
-export const SHAPES = ["brain", "sphere", "galaxy", "force", "shells"] as const;
+export const SHAPES = ["brain", "sphere", "galaxy", "force", "shells", "cloud"] as const;
 export type ShapeId = (typeof SHAPES)[number];
 
 /** Node kinds shared with Rust (anything but NOTE/CANVAS is placed in the stem). */

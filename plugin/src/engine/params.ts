@@ -36,5 +36,7 @@ export function coreParams(s: Settings, hasText: boolean, maxPoints: number): Fl
   p[P.TAG_W] = 0.3;
   p[P.DUST_SPREAD] = s.dustSpread;
   p[P.SHELL_SPACING] = s.shellSpacing;
+  p[P.CLOUD_CORE] = s.cloudCore;
+  p[P.CLOUD_SPACING] = s.cloudSpacing;
   return p;
 }

@@ -54,13 +54,16 @@ pub const P_SPHERE_JITTER: usize = 32;
 pub const P_TAG_W: usize = 33;
 pub const P_DUST_SPREAD: usize = 34;
 pub const P_SHELL_SPACING: usize = 35;
-pub const P_COUNT: usize = 36;
+pub const P_CLOUD_CORE: usize = 36;
+pub const P_CLOUD_SPACING: usize = 37;
+pub const P_COUNT: usize = 38;
 
 pub const SHAPE_BRAIN: u32 = 0;
 pub const SHAPE_SPHERE: u32 = 1;
 pub const SHAPE_GALAXY: u32 = 2;
 pub const SHAPE_FORCE: u32 = 3;
 pub const SHAPE_SHELLS: u32 = 4;
+pub const SHAPE_CLOUD: u32 = 5;
 
 // node kinds (mirror in TS)
 pub const KIND_NOTE: u8 = 0;
@@ -367,6 +370,7 @@ impl Core {
                 seed,
             ),
             SHAPE_SHELLS => place_shells(&items, self.p(P_SHELL_SPACING), seed),
+            SHAPE_CLOUD => self.place_cloud(),
             _ => self.place_force(),
         };
         self.last_nodes = placed.nodes;
@@ -431,6 +435,43 @@ impl Core {
         assign::Placed { nodes: p, dust }
     }
 
+    /// Round, dense cloud: a force layout (all notes, orphans included) made isotropic and then
+    /// remapped radially by rank, so the result fills a ball (or a disc in 2D) evenly or with a
+    /// denser core. Directions and neighbourhoods of the force layout are kept.
+    fn place_cloud(&self) -> assign::Placed {
+        let n = self.n;
+        let seed = self.seed();
+        let mut rng = Rng::new(seed ^ 0xC10D);
+        let dims = if self.p(P_DIM3) >= 0.5 { 3 } else { 2 };
+        let g = self.graph.as_ref().expect("graph");
+        let init: Vec<V3> = (0..n)
+            .map(|i| {
+                let c = self.cluster_pos.get(self.labels[i] as usize).cloned().unwrap_or([0.0; 3]);
+                [c[0] * 0.8 + rng.normal() * 0.15, c[1] * 0.8 + rng.normal() * 0.15, if dims == 2 { 0.0 } else { c[2] * 0.8 + rng.normal() * 0.15 }]
+            })
+            .collect();
+        let fp = ForceParams {
+            repulsion: self.p(P_REPULSION) * self.p(P_CLOUD_SPACING).max(0.1),
+            link: self.p(P_LINK),
+            gravity: self.p(P_GRAVITY) * 1.5,
+            damping: self.p(P_DAMPING).clamp(0.05, 0.98),
+            iterations: (self.p(P_ITER).max(1.0) as usize).min(240),
+            dims,
+        };
+        let mut p = force_layout(g, &init, &self.labels, &fp, seed);
+        cloud_remap(&mut p, dims, self.p(P_CLOUD_CORE).clamp(0.0, 1.0));
+        let sp = self.p(P_DUST_SPREAD).max(0.0) * 0.8;
+        let dust: Vec<V3> = self
+            .dust_owner
+            .iter()
+            .map(|&o| {
+                let c = p[o as usize];
+                [c[0] + rng.normal() * sp, c[1] + rng.normal() * sp, if dims == 2 { 0.0 } else { c[2] + rng.normal() * sp }]
+            })
+            .collect();
+        assign::Placed { nodes: p, dust }
+    }
+
     pub fn stagger(&mut self, mode: u32) {
         self.out_stagger = morph::stagger(
             mode,
@@ -463,6 +504,47 @@ impl Core {
             OUT_CLASS => b(&self.class),
             OUT_TERMS => b(&self.out_terms),
             _ => (core::ptr::null(), 0),
+        }
+    }
+}
+
+/// Whiten a point set (zero mean, unit spread per axis) and remap the radii by rank so the
+/// points fill a ball of radius 1. `core` = 0 gives uniform volume density, 1 a dense centre.
+pub fn cloud_remap(p: &mut [V3], dims: usize, core: f32) {
+    let n = p.len();
+    if n < 2 {
+        return;
+    }
+    let mut mean = [0f32; 3];
+    for v in p.iter() {
+        for a in 0..3 {
+            mean[a] += v[a] / n as f32;
+        }
+    }
+    let mut sd = [0f32; 3];
+    for v in p.iter() {
+        for a in 0..3 {
+            sd[a] += (v[a] - mean[a]).powi(2) / n as f32;
+        }
+    }
+    for x in sd.iter_mut() {
+        *x = x.sqrt().max(1e-6);
+    }
+    for v in p.iter_mut() {
+        for a in 0..3 {
+            v[a] = if a == 2 && dims == 2 { 0.0 } else { (v[a] - mean[a]) / sd[a] };
+        }
+    }
+    let mut order: Vec<(f32, usize)> = p.iter().enumerate().map(|(i, v)| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2], i)).collect();
+    order.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    let base_exp = if dims == 2 { 0.5 } else { 1.0 / 3.0 };
+    let exp = base_exp + (1.0 - base_exp) * core;
+    for (rank, &(r2, i)) in order.iter().enumerate() {
+        let r = r2.sqrt();
+        let target = ((rank as f32 + 0.5) / n as f32).powf(exp);
+        let k = if r > 1e-6 { target / r } else { 0.0 };
+        for a in 0..3 {
+            p[i][a] *= k;
         }
     }
 }
@@ -502,6 +584,8 @@ pub fn default_params() -> Vec<f32> {
     p[P_TAG_W] = 0.3;
     p[P_DUST_SPREAD] = 0.035;
     p[P_SHELL_SPACING] = 1.0;
+    p[P_CLOUD_CORE] = 0.35;
+    p[P_CLOUD_SPACING] = 1.0;
     p
 }
 
@@ -688,6 +772,24 @@ mod tests {
         }
         c.stagger(morph::STAGGER_CLUSTER);
         assert_eq!(c.out_stagger.len(), 2000 + d);
+    }
+
+    #[test]
+    fn cloud_is_round_and_bounded() {
+        let mut c = synthetic(1500, 5);
+        c.run_base();
+        c.run_shape(SHAPE_CLOUD);
+        let pts: Vec<V3> = c.out_nodes.chunks(3).map(|v| [v[0], v[1], v[2]]).collect();
+        let mut ext = [0f32; 3];
+        for v in &pts {
+            let r = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            assert!(r <= 1.0001, "outside the unit ball: {r}");
+            for a in 0..3 {
+                ext[a] = ext[a].max(v[a].abs());
+            }
+        }
+        // isotropic: every axis reaches most of the radius
+        assert!(ext.iter().all(|&e| e > 0.8), "extent {ext:?}");
     }
 
     #[test]
