@@ -103,7 +103,9 @@ export class ThemeStyler {
       if (!name || !/^[a-z0-9_-]{1,40}$/i.test(name)) continue;
       const c = !col || col === "accent" ? accent : /^#[0-9a-fA-F]{6}$/.test(col) ? col : accent;
       const ic = icon && /^[a-z0-9-]{1,40}$/.test(icon) ? `--callout-icon: lucide-${icon};` : "";
-      out.push(`body.sy-theme-callouts .callout[data-callout=${cssStr(name.toLowerCase())}] { --callout-color: ${rgbList(c)}; ${ic} }`);
+      const sel = `body.sy-theme-callouts .callout[data-callout=${cssStr(name.toLowerCase())}]`;
+      out.push(`${sel} { --callout-color: ${rgbList(c)}; ${ic} border: 1px solid rgba(var(--callout-color), 0.7); background: rgba(var(--callout-color), 0.08); }`);
+      out.push(`${sel} .callout-title { color: rgb(var(--callout-color)); }`);
     }
     return out.join("\n");
   }

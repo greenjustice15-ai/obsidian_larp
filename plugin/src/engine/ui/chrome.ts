@@ -533,7 +533,7 @@ export class Timeline {
   setPeriod(from: string, to: string): void {
     if (!from && !to) {
       this.brush.classList.remove("is-on");
-      this.label.textContent = this.dates.length ? `${fmtDate(this.dates[0])} → ${fmtDate(this.dates[this.dates.length - 1])}` : "";
+      this.label.textContent = this.dates.length ? `${fmtDate(this.dates[0])}\n→ ${fmtDate(this.dates[this.dates.length - 1])}` : "";
       return;
     }
     const idx = (s: string) => {
@@ -544,7 +544,7 @@ export class Timeline {
     };
     const a = from ? idx(from) : 0, b = to ? idx(to) : this.months.length - 1;
     if (a >= 0 && b >= 0) this.showBrush(a, b);
-    this.label.textContent = `${from || "…"} → ${to || "…"}  ·  double-click to clear`;
+    this.label.textContent = `${from || "…"} → ${to || "…"}\ndouble-click to clear`;
   }
 
   setRecording(on: boolean): void {

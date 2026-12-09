@@ -410,7 +410,7 @@
 .synapse-root .sy-tl-brush.is-on { display: block; }
 .synapse-root .sy-tl-head { position: absolute; top: -4px; bottom: -4px; width: 1.5px; background: var(--sy-text); display: none; box-shadow: 0 0 8px var(--sy-accent); }
 .synapse-root .sy-tl-head.is-on { display: block; }
-.synapse-root .sy-tl-label { font-family: var(--sy-mono); font-size: 10px; color: var(--sy-muted); min-width: 70px; text-align: right; }
+.synapse-root .sy-tl-label { font-family: var(--sy-mono); font-size: 10px; line-height: 1.35; color: var(--sy-muted); min-width: 70px; text-align: right; white-space: pre; }
 
 /* ---------- hint bar / stats / toast ---------- */
 .synapse-root .sy-hintbar {
@@ -821,13 +821,14 @@ body.sy-theme-headings .inline-title { font-size: 2.1em; font-weight: 800; lette
 
 /* callouts: built-in "hub" and "insight" + types from settings (generated) */
 body.sy-theme-callouts .callout { border-radius: 10px; }
-body.sy-theme-callouts .callout[data-callout="hub"] { --callout-color: var(--sy-accent-rgb, 167, 139, 250); --callout-icon: lucide-brain-circuit; }
-body.sy-theme-callouts .callout[data-callout="insight"] {
-  --callout-color: 224, 180, 76;
-  --callout-icon: lucide-sparkles;
-  border: 1px solid rgba(224, 180, 76, 0.75);
-  background: rgba(224, 180, 76, 0.07);
+/* own colours for our types: some community themes only tint the built-in callout types */
+body.sy-theme-callouts .callout:is([data-callout="hub"], [data-callout="insight"]) {
+  border: 1px solid rgba(var(--callout-color), 0.7);
+  background: rgba(var(--callout-color), 0.08);
 }
+body.sy-theme-callouts .callout:is([data-callout="hub"], [data-callout="insight"]) .callout-title { color: rgb(var(--callout-color)); }
+body.sy-theme-callouts .callout[data-callout="hub"] { --callout-color: var(--sy-accent-rgb, 167, 139, 250); --callout-icon: lucide-brain-circuit; }
+body.sy-theme-callouts .callout[data-callout="insight"] { --callout-color: 224, 180, 76; --callout-icon: lucide-sparkles; }
 
 /* task states: [x] done  [/] in progress  [!] important  [>] forwarded  [?] question  [l] location */
 body.sy-theme-checkboxes input.task-list-item-checkbox { border-radius: 5px; }
