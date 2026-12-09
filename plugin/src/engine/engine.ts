@@ -2223,7 +2223,9 @@ export class Engine {
   async setScope(mode: "global" | "local"): Promise<void> {
     if (mode === this.scope.mode) return;
     this.scope.mode = mode;
-    if (mode === "local") this.scope.center = this.host.activeNote?.() ?? this.scope.center ?? null;
+    // a note selected in the graph wins over the note open in the editor
+    const sel = this.selected >= 0 ? this.data?.nodes[this.selected] : undefined;
+    if (mode === "local") this.scope.center = (sel?.kind === KIND.NOTE ? sel.id : null) ?? this.host.activeNote?.() ?? this.scope.center ?? null;
     this.host.scopeChanged?.(mode);
     this.toolbar.setScope(mode);
     this.curShape = this.shapeSetting();
@@ -2319,7 +2321,7 @@ export class Engine {
     const [px, py, rot, zm] = this.nav;
     if (px || py) this.camera.pan(px * dt * 0.7 * s.panSpeed, -py * dt * 0.7 * s.panSpeed);
     if (rot && !this.camera.locked2d) this.camera.yaw -= rot * dt * 1.3 * s.orbitSpeed;
-    if (zm) this.camera.zoom(Math.exp(-zm * dt * 1.4 * s.zoomSpeed), s.zoomMin, s.zoomMax);
+    if (zm) this.camera.zoom(Math.exp(-zm * dt * 0.9 * s.zoomSpeed), s.zoomMin, s.zoomMax);
   }
 
   // ----- history
