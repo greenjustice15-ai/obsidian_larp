@@ -1,0 +1,37 @@
+name: release
+# Push a tag like v0.1.1 (matching manifest.json "version") to build and publish a release.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo test --release --manifest-path core/Cargo.toml
+      - run: npm run build
+      - name: Check tag matches manifest version
+        run: |
+          v=$(node -p "require('./manifest.json').version")
+          test "${GITHUB_REF_NAME}" = "v$v" || { echo "tag ${GITHUB_REF_NAME} != manifest v$v"; exit 1; }
+      - name: Package
+        run: |
+          mkdir -p dist/synapse-graph
+          cp build/main.js build/manifest.json build/styles.css build/synapse_core.wasm dist/synapse-graph/
+          (cd dist && zip -r synapse-graph.zip synapse-graph)
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" --title "Synapse ${GITHUB_REF_NAME}" --generate-notes \
+            dist/synapse-graph.zip build/main.js build/manifest.json build/styles.css build/synapse_core.wasm install.ps1
