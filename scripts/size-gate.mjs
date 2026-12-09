@@ -7,7 +7,9 @@ const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "
 const budget = [
   { file: "build/synapse_core.wasm", gzipMax: 300 * 1024 },
   // Raised from 120 KB with the owner's approval (2026-12-05): full settings schema + help texts.
-  { file: "build/main.js", rawMax: 200 * 1024 },
+  // Raised to 220 KB with the owner's approval (2026-12-09): UI overhaul (toolbar, camera pad,
+  // focus mode, bookmarks, history, time-lapse video, Obsidian theme styling).
+  { file: "build/main.js", rawMax: 220 * 1024 },
 ];
 let ok = true;
 for (const b of budget) {

@@ -41,6 +41,7 @@ const common = {
   plugins: [glslMin],
   logLevel: "warning",
   legalComments: "none",
+  charset: "utf8",
 };
 
 async function workerSource(minify) {
