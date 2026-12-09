@@ -58,6 +58,24 @@
       out.highNoLabels = measure(240);
       e.s.labelsOn = true;
     }
+    // live: the real requestAnimationFrame loop (fps cap 60 and uncapped), camera rotating.
+    // Counts real renders; needs a visible Obsidian window (hidden windows get no frames).
+    const live = async (cap) => {
+      Object.assign(e.s, { fpsCap: cap, autoRotate: true, rotateIdle: 0, pauseUnfocused: false });
+      Object.assign(e, { fpsT0: 0, fpsFrames: 0, lastFrame: 0, nextDue: 0 }); // drop the synthetic clock
+      const rr = e.renderer.render;
+      let n = 0;
+      e.renderer.render = function (f) { n++; return rr.call(this, f); };
+      e.requestRender();
+      await wait(500);
+      n = 0;
+      const t0 = performance.now();
+      await wait(3000);
+      e.renderer.render = rr;
+      return document.visibilityState === "visible" ? +((n * 1000) / (performance.now() - t0)).toFixed(1) : "window hidden";
+    };
+    out.liveFps = { cap60: await live("60"), uncapped: await live("0") };
+    Object.assign(e.s, { fpsCap: "60", autoRotate: false });
     e.s.quality = "auto";
     out.autoLevel0 = measure(240);
     out.autoLevelAfter = e.autoLevel;
@@ -70,7 +88,7 @@
   } finally {
     e.host.getData = origGet;
     Object.assign(e.s, origS);
-    e.autoLevel = 0;
+    Object.assign(e, { autoLevel: 0, fpsT0: 0, fpsFrames: 0, lastFrame: 0, nextDue: 0 });
     await e.reload("settings");
   }
   return JSON.stringify(out);
