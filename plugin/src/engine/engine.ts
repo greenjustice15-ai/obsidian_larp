@@ -1820,17 +1820,20 @@ export class Engine {
   }
 
   private frame(now: number): void {
+    // a direct call (benchmarks) must not leave a second requestAnimationFrame chain running
+    if (this.raf) this.win.cancelAnimationFrame(this.raf);
     this.raf = 0;
     if (this.disposed || !this.renderer) return;
     const s = this.s;
     const cap = +s.fpsCap;
     const cont = this.continuous();
     if (cont && cap > 0) {
-      if (now < this.nextDue - 1) {
+      const iv = 1000 / cap;
+      // (a deadline further away than one interval is stale, e.g. after frames driven with other clocks)
+      if (now < this.nextDue - 1 && this.nextDue - now <= iv) {
         this.raf = this.win.requestAnimationFrame((t) => this.frame(t));
         return;
       }
-      const iv = 1000 / cap;
       this.nextDue = now - this.nextDue > iv ? now + iv : this.nextDue + iv;
     }
     const rawDt = this.lastFrame ? Math.min(0.1, (now - this.lastFrame) / 1000) : 1 / 60;
