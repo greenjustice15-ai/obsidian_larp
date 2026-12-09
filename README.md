@@ -30,25 +30,31 @@ never leaves your machine.
 
 | | |
 |---|---|
-| Shapes | Brain, sphere (rings + satellites for bookmarks and top folders), galaxy, force graph, folder shells, with animated morphing |
+| Shapes | Brain, sphere (rings + satellites for bookmarks and top folders), galaxy, force graph, folder shells, round cloud, with animated morphing |
 | Clustering | Louvain communities on links, optionally blended with TF-IDF text similarity or local Ollama embeddings |
-| Growth replay | Timeline by creation date, modified date or a frontmatter date |
-| Search | Free text plus `tag:`, `path:`, `prop:key=value`, `date:` prefixes |
-| Local graph | Neighbourhood of the active note, follows the open file |
+| Growth replay & time-lapse | Timeline by creation date, modified date or a frontmatter date; the time-lapse can be recorded as a WebM video |
+| Search | Free text plus `tag:`, `path:`, `prop:key=value`, `date:` prefixes; "Fly to note…" fuzzy search in the toolbar |
+| Toolbar | Global / Local switch and icon buttons (labels, focus, heat, time-lapse, bookmarks, history, shape, legend, PNG, 2D/3D, settings); order and visibility in the settings |
+| Camera pad | Move, rotate, zoom, fit and drag-to-pan, with hold-to-repeat; the same actions on keys |
+| Local graph | Neighbourhood of the active (or selected) note, follows the open file |
+| Focus mode | Dims everything outside the neighbourhood (1–3 link steps) of the hovered or selected note |
+| Hubs & labels | Hubs = top N or above a link threshold; glow only on hubs; labels never / hubs / by zoom / always, centred or to the right, with overlap avoidance |
+| Bookmarks & history | Saved views (camera + shape) and notes; back / forward through visited notes, including notes opened in Obsidian |
 | Legend, hover card, context menu, page preview on hover | |
-| Presets | Built-in looks, plus your own |
+| Presets | Built-in looks (e.g. "Cortex": dark round cloud coloured by folder, white hub labels), plus your own |
+| Obsidian theme (optional, off by default) | Folder pills in the file explorer, tag pills, accent links and headings, `[!hub]` / `[!insight]` callouts, task states `[/] [!] [>] [?] [l]`, in the graph's colours |
 | PNG export | 1×–4× scale, optional transparent background |
-| Settings | ~200 options in sections A–K, live in the in-view drawer and in Obsidian's settings tab |
+| Settings | ~250 options in 13 sections, live in the in-view drawer and in Obsidian's settings tab (incl. folder / tag colour editors and toolbar order) |
 
 ### Commands
 
-- Open graph
-- Open local graph
-- Recalculate layout
-- Toggle growth replay
-- Switch shape
-- Apply preset
+- Open graph, open local graph, switch global / local
+- Recalculate layout, switch shape, apply preset
+- Toggle growth replay, time-lapse, labels, focus mode
+- Bookmark current view, history back / forward
+- Camera: move, rotate, zoom, fit, toggle drag-to-pan
 - Export PNG
+- Toggle Obsidian theme styling
 
 ## Performance (measured)
 
@@ -60,12 +66,14 @@ and `dev/gpu-bench.sh` (GPU, inside a running Obsidian).
 | Cold layout, 8 000 notes, core only, text similarity on (base pipeline + brain) | 1.9 s | < 3 s |
 | Incremental update after a vault edit (1 500 notes, in Obsidian): changed link / new note | 16 ms / 46 ms | < 50 ms |
 | Frame time at 20 000 nodes / 160 000 points / 60 000 edges, 1920×1080 (CPU + GPU, synced with `gl.finish` + 1-pixel `readPixels`) | median 4.3 ms, p95 5.4 ms | 16.7 ms (60 fps) |
+| Frame time at 5 000 nodes / 40 000 points / 15 000 edges with labels on (~60 labels), 1920×1080 | median 2.9 ms, p95 4.7 ms (labels ≈ 1.5 ms of it) | 16.7 ms (60 fps) |
+| Live frame rate, same graph, camera rotating, 144 Hz display | 60 fps with the default 60 fps cap, 142 fps uncapped | 60 fps |
 | Idle | 0 frames | 0 fps |
-| `synapse_core.wasm` | 72.9 KB gzip | ≤ 300 KB gzip |
-| `main.js` | 173.9 KB raw | ≤ 200 KB raw |
+| `synapse_core.wasm` | 74.1 KB gzip | ≤ 300 KB gzip |
+| `main.js` | 209.9 KB raw (70.0 KB gzip) | ≤ 220 KB raw |
 
 Weaker GPUs were not measured. The "Auto" quality level lowers resolution and point count
-when frames take longer than 21 ms.
+when frames take clearly longer than the frame-rate cap allows (> 21 ms at 60 fps).
 
 ## Building
 
