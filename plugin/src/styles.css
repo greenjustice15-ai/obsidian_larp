@@ -17,6 +17,13 @@
   --sy-accent: #8fb3ff;
   --sy-vignette: 0.5;
   --sy-radius: 10px;
+  --sy-ctl: rgba(16, 18, 28, 0.78); /* toolbar buttons, search, scope switch, camera pad */
+  --sy-ctl-hover: rgba(48, 52, 70, 0.9);
+  --sy-ctl-hover-border: rgba(255, 255, 255, 0.16);
+  --sy-ctl-solid: rgba(14, 16, 24, 0.96); /* popovers and the fly-to list */
+  --sy-ctl-tint: rgba(255, 255, 255, 0.06);
+  --sy-ctl-on: white; /* mixed into the accent for pressed-button text */
+  --sy-pop-shadow: rgba(0, 0, 0, 0.5);
   --sy-mono: var(--font-monospace, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
   position: absolute;
   inset: 0;
@@ -76,6 +83,15 @@
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
 }
 .synapse-root.is-light .sy-glass { box-shadow: 0 6px 24px rgba(40, 30, 10, 0.1); }
+.synapse-root.is-light {
+  --sy-ctl: rgba(255, 255, 255, 0.8);
+  --sy-ctl-hover: rgba(236, 233, 226, 0.95);
+  --sy-ctl-hover-border: rgba(0, 0, 0, 0.18);
+  --sy-ctl-solid: rgba(253, 252, 249, 0.97);
+  --sy-ctl-tint: rgba(0, 0, 0, 0.06);
+  --sy-ctl-on: black;
+  --sy-pop-shadow: rgba(40, 30, 10, 0.18);
+}
 
 .synapse-root .sy-ui {
   position: absolute;
@@ -186,7 +202,7 @@
   height: 34px;
   padding: 0 12px;
   border-radius: 9px;
-  background: rgba(16, 18, 28, 0.78);
+  background: var(--sy-ctl);
   border: 1px solid var(--sy-border);
   box-shadow: none;
   color: var(--sy-text);
@@ -203,9 +219,9 @@
   display: none;
   padding: 4px;
   border-radius: 10px;
-  background: rgba(14, 16, 24, 0.96);
+  background: var(--sy-ctl-solid);
   border: 1px solid var(--sy-border);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 30px var(--sy-pop-shadow);
 }
 .synapse-root .sy-fly-list.is-on { display: block; }
 .synapse-root .sy-fly-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
@@ -218,7 +234,7 @@
   padding: 3px;
   gap: 2px;
   border-radius: 10px;
-  background: rgba(16, 18, 28, 0.78);
+  background: var(--sy-ctl);
   border: 1px solid var(--sy-border);
 }
 .synapse-root button.sy-scope-btn {
@@ -233,7 +249,7 @@
   font-weight: 500;
   cursor: pointer;
 }
-.synapse-root button.sy-scope-btn:hover { color: var(--sy-text); background: rgba(255, 255, 255, 0.06); }
+.synapse-root button.sy-scope-btn:hover { color: var(--sy-text); background: var(--sy-ctl-tint); }
 .synapse-root button.sy-scope-btn[aria-checked="true"] { background: var(--sy-accent); color: #14101f; font-weight: 600; }
 
 .synapse-root .sy-tb-btns { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
@@ -245,7 +261,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 9px;
-  background: rgba(16, 18, 28, 0.78);
+  background: var(--sy-ctl);
   border: 1px solid var(--sy-border);
   box-shadow: none;
   color: var(--sy-text);
@@ -255,11 +271,11 @@
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .synapse-root button.sy-tbtn svg { width: 16px; height: 16px; }
-.synapse-root button.sy-tbtn:hover { background: rgba(48, 52, 70, 0.9); border-color: rgba(255, 255, 255, 0.16); }
+.synapse-root button.sy-tbtn:hover { background: var(--sy-ctl-hover); border-color: var(--sy-ctl-hover-border); }
 .synapse-root button.sy-tbtn[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--sy-accent) 28%, rgba(16, 18, 28, 0.9));
+  background: color-mix(in srgb, var(--sy-accent) 28%, var(--sy-ctl));
   border-color: var(--sy-accent);
-  color: color-mix(in srgb, var(--sy-accent) 40%, white);
+  color: color-mix(in srgb, var(--sy-accent) 40%, var(--sy-ctl-on));
 }
 .synapse-root button.sy-tbtn:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 1px; }
 .synapse-root button.sy-tbtn:disabled { opacity: 0.35; cursor: default; }
@@ -274,9 +290,9 @@
   overflow-y: auto;
   padding: 6px;
   border-radius: 11px;
-  background: rgba(14, 16, 24, 0.96);
+  background: var(--sy-ctl-solid);
   border: 1px solid var(--sy-border);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 14px 34px var(--sy-pop-shadow);
   z-index: 6;
 }
 .synapse-root .sy-pop.is-on { display: block; }
@@ -299,7 +315,7 @@
   cursor: pointer;
   height: auto;
 }
-.synapse-root button.sy-pop-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); }
+.synapse-root button.sy-pop-item:hover:not(:disabled) { background: var(--sy-ctl-tint); }
 .synapse-root button.sy-pop-item[aria-checked="true"] { color: var(--sy-accent); font-weight: 600; }
 .synapse-root button.sy-pop-item:disabled { color: var(--sy-muted); cursor: default; }
 .synapse-root .sy-pop-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -322,7 +338,7 @@
 .synapse-root .sy-dpad[data-pos="tr"] { right: 14px; top: 60px; }
 .synapse-root .sy-dpad[data-pos="tl"] { left: 14px; top: 60px; }
 .synapse-root .sy-dpad-gap { width: 34px; height: 34px; }
-.synapse-root .sy-dpad button.sy-tbtn:active { background: color-mix(in srgb, var(--sy-accent) 30%, rgba(16, 18, 28, 0.9)); }
+.synapse-root .sy-dpad button.sy-tbtn:active { background: color-mix(in srgb, var(--sy-accent) 30%, var(--sy-ctl)); }
 /* keep the timeline clear of the pad */
 .synapse-root[data-dpad="br"] .sy-timeline,
 .synapse-root[data-dpad="bl"] .sy-timeline { max-width: calc(100% - 300px); }
