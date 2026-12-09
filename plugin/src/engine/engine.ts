@@ -102,7 +102,8 @@ export class Engine {
   private growIntro = false;
   private time = 0;
   private lastFrame = 0;
-  private lastDraw = 0;
+  /** Next frame time allowed by the fps cap (accumulates, so 60 fps also hold on 144 Hz screens). */
+  private nextDue = 0;
   private raf = 0;
   private paused = false;
   private visible = true;
@@ -1824,13 +1825,16 @@ export class Engine {
     const s = this.s;
     const cap = +s.fpsCap;
     const cont = this.continuous();
-    if (cont && cap > 0 && now - this.lastDraw < 1000 / cap - 2) {
-      this.raf = this.win.requestAnimationFrame((t) => this.frame(t));
-      return;
+    if (cont && cap > 0) {
+      if (now < this.nextDue - 1) {
+        this.raf = this.win.requestAnimationFrame((t) => this.frame(t));
+        return;
+      }
+      const iv = 1000 / cap;
+      this.nextDue = now - this.nextDue > iv ? now + iv : this.nextDue + iv;
     }
     const rawDt = this.lastFrame ? Math.min(0.1, (now - this.lastFrame) / 1000) : 1 / 60;
     this.lastFrame = now;
-    this.lastDraw = now;
     const dt = rawDt * s.animSpeed;
     this.time += dt;
     // auto quality on continuous frames
@@ -1889,7 +1893,9 @@ export class Engine {
     if (this.frameTimes.length < 90) return;
     const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
     this.frameTimes = [];
-    if (avg > 21 && this.autoLevel < 4) {
+    // slow = clearly below the frame-rate cap (a 30 fps cap alone must not lower the quality)
+    const cap = +this.s.fpsCap;
+    if (avg > Math.max(21, cap > 0 ? 1300 / cap : 0) && this.autoLevel < 4) {
       this.autoLevel++;
       this.toast(`Auto quality: level ${this.autoLevel}`, 1200);
     } else if (avg < 12 && this.autoLevel > 0) this.autoLevel--;
