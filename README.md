@@ -232,7 +232,7 @@ and `dev/gpu-bench.sh` (GPU, inside a running Obsidian).
 | Live frame rate, same graph, camera rotating, 144 Hz display | 60 fps with the default 60 fps cap, 142 fps uncapped | 60 fps |
 | Idle | 0 frames | 0 fps |
 | `synapse_core.wasm` | 74.1 KB gzip | ≤ 300 KB gzip |
-| `main.js` | 210.0 KB raw (70.0 KB gzip) | ≤ 220 KB raw |
+| `main.js` | 210.1 KB raw (70.0 KB gzip) | ≤ 220 KB raw |
 
 Weaker GPUs were not measured. The "Auto" quality level lowers resolution and point count
 when frames take clearly longer than the frame-rate cap allows (> 21 ms at 60 fps).

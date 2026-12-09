@@ -2241,6 +2241,8 @@ export class Engine {
     this.shapeCache.clear();
     this.lastInput = 0;
     await this.reload("settings");
+    // the other scope has a very different extent: frame it instead of keeping the old distance
+    if (this.data && !this.disposed) this.fitCamera(true);
   }
 
   // ----- hubs & labels
